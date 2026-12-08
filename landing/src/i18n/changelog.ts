@@ -14,7 +14,7 @@ export const changelog: ChangelogEntry[] = [
     version: releaseMetadata.mac.version,
     date: '2026-12-08',
     platform: releaseMetadata.windowsStore.version === releaseMetadata.mac.version
-      ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version})`
+      ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version} & direct .exe)`
       : `macOS, Windows (direct .exe v${releaseMetadata.windowsDirect.version}; Microsoft Store v${releaseMetadata.windowsStore.version})`,
     en: [
       'Framed the floating capture preview card with uniform 6 px padding, concentric rounded corners, a crisp 1 px image hairline, and a soft outer shadow so light and dark captures stay balanced.',
