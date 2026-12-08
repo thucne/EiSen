@@ -112,11 +112,13 @@
     tool,
     undo,
   } from "$lib/editor/store";
+  import { isWindowsUserAgent } from "$lib/hotkeyOptions";
   import { i18n, initLang } from "$lib/i18n";
   import { Copy, CopyCheck, Download, ScanText, X } from "@lucide/svelte";
   import EditorToolbar from "./EditorToolbar.svelte";
 
   const t = $derived($i18n);
+  let modKey = $state("Cmd");
 
   let imageSrc = $state<string | null>(null);
   let canvasW = $state(0);
@@ -297,6 +299,7 @@
   }
 
   onMount(() => {
+    modKey = isWindowsUserAgent(navigator.userAgent) ? "Ctrl" : "Cmd";
     readDeviceScale();
     void initLang();
     refreshPenSmoothing();
@@ -871,7 +874,7 @@
         <ScanText size={15} />
       </button>
 
-      <button class="tb-btn accent" title={`${t.actions.copy} (Cmd+C)`} onclick={() => doAction("copy")}>
+      <button class="tb-btn accent" title={`${t.actions.copy} (${modKey}+C)`} onclick={() => doAction("copy")}>
         <Copy size={15} />
       </button>
 
@@ -883,7 +886,7 @@
         <CopyCheck size={15} />
       </button>
 
-      <button class="tb-btn primary" title={`${t.actions.saveFile} (Cmd+S)`} onclick={() => doAction("save")}>
+      <button class="tb-btn primary" title={`${t.actions.saveFile} (${modKey}+S)`} onclick={() => doAction("save")}>
         <Download size={15} />
         <span>{t.actions.save}</span>
       </button>
@@ -1269,6 +1272,7 @@
     showSizes={showSizes}
     sizeControl={sizeControl}
     sizeTool={sizeTool}
+    modKey={modKey}
     onselect={useTool}
     onpickcolor={(c) => { pickColor(c); showColors = false; }}
     onpicksize={(n) => { pickSize(n); showSizes = false; }}

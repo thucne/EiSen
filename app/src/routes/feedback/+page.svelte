@@ -452,7 +452,9 @@
       onlostpointercapture={() => onPreviewPointerCancel()}
       onclick={openPreview}
     >
-      <img src={convertFileSrc(feedback.preview)} alt="" draggable="false" />
+      <span class="preview-stage">
+        <img src={convertFileSrc(feedback.preview)} alt="" draggable="false" />
+      </span>
     </button>
     <button type="button" class="close" aria-label={t.feedback.dismiss} onclick={dismiss}>
       <X size={14} />
@@ -549,13 +551,17 @@
 
   .thumbnail {
     position: fixed;
-    inset: 6px;
+    inset: 14px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    overflow: clip;
+    border-radius: 14px;
+    border: 0;
     background: rgba(15, 16, 21, 0.94);
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.34),
+      0 4px 11px -1px rgba(0, 0, 0, 0.42);
     color: #ffffff;
     font-size: 12px;
     font-weight: 500;
@@ -564,15 +570,30 @@
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease-out;
   }
 
+  .thumbnail::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+    pointer-events: none;
+    z-index: 2;
+  }
+
   .thumbnail.swiping {
     transition: none;
   }
 
   .thumbnail.dragging {
     opacity: 0.92;
-    border-color: rgba(255, 255, 255, 0.28);
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.4),
+      0 6px 14px -1px rgba(0, 0, 0, 0.5);
     transition: none;
+  }
+
+  .thumbnail.dragging::after {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.26);
   }
 
   .thumbnail.dragging .close {
@@ -587,6 +608,7 @@
   }
 
   .preview {
+    position: relative;
     flex: 1;
     min-height: 0;
     padding: 0;
@@ -602,23 +624,39 @@
     cursor: grabbing;
   }
 
-  .preview img {
+  .preview-stage {
+    position: absolute;
+    inset: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .preview-stage img {
     display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.03);
+    background-clip: padding-box;
     pointer-events: none;
   }
 
   .close {
     position: absolute;
-    top: 6px;
-    right: 6px;
+    top: 11px;
+    right: 11px;
+    z-index: 3;
     display: inline-flex;
     padding: 4px;
     border: 0;
     border-radius: 999px;
     background: rgba(15, 16, 21, 0.72);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
     color: inherit;
     cursor: pointer;
     opacity: 0;
@@ -635,8 +673,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    height: 44px;
-    padding: 0 8px 0 12px;
+    height: 38px;
+    padding: 0 10px 2px 12px;
   }
 
   @media (prefers-reduced-motion: reduce) {

@@ -132,9 +132,11 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     )
     .title("EiSen")
     .inner_size(800.0, 600.0)
+    .transparent(true)
     .skip_taskbar(true)
     .build()
     {
+        let _ = crate::apply_window_glass(&window);
         let _ = window.show();
         let _ = window.set_focus();
     }

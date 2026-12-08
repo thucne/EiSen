@@ -31,6 +31,7 @@
     showSizes,
     sizeControl = true,
     sizeTool,
+    modKey = "Cmd",
     onselect,
     onpickcolor,
     onpicksize,
@@ -50,6 +51,7 @@
     showSizes: boolean;
     sizeControl?: boolean;
     sizeTool?: Tool;
+    modKey?: string;
     onselect: (tool: Tool) => void;
     onpickcolor: (color: string) => void;
     onpicksize: (size: number) => void;
@@ -217,8 +219,8 @@
 
     <!-- Undo / Redo -->
     <div class="tool-group">
-      <button class="tb-btn" {...tip(`${t.actions.undo} (Cmd+Z)`)} disabled={!canUndo} onclick={onundo}><Undo2 size={15} /></button>
-      <button class="tb-btn" {...tip(`${t.actions.redo} (Cmd+Shift+Z)`)} disabled={!canRedo} onclick={onredo}><Redo2 size={15} /></button>
+      <button class="tb-btn" {...tip(`${t.actions.undo} (${modKey}+Z)`)} disabled={!canUndo} onclick={onundo}><Undo2 size={15} /></button>
+      <button class="tb-btn" {...tip(`${t.actions.redo} (${modKey}+Shift+Z)`)} disabled={!canRedo} onclick={onredo}><Redo2 size={15} /></button>
     </div>
 
     <div class="v-divider"></div>

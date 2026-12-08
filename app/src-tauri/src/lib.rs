@@ -456,16 +456,16 @@ fn compute_editor_physical_geometry(
 }
 
 /// One system glass layer behind the hub and the editor.
-/// Liquid Glass on macOS 26, vibrancy on older macOS, Mica on Windows.
+/// Liquid Glass on macOS 26, vibrancy on older macOS, dark Mica on Windows 11.
 /// The fullscreen overlay is not given this effect.
-fn apply_window_glass(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn apply_window_glass(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use tauri::window::{Effect, EffectsBuilder};
     window.set_effects(
         EffectsBuilder::new()
             .effects([
                 Effect::LiquidGlassRegular,
                 Effect::UnderWindowBackground,
-                Effect::Mica,
+                Effect::MicaDark,
             ])
             .radius(16.0)
             .build(),
@@ -982,9 +982,11 @@ fn feedback_position(mon_x: f64, mon_y: f64, mon_width: f64, width: f64, inset: 
 
 const THUMBNAIL_MAX_IMAGE: (f64, f64) = (280.0, 180.0);
 const THUMBNAIL_MIN_IMAGE: (f64, f64) = (220.0, 72.0);
-/// Message row under the image, plus the card's 6 px inset on each side.
-const THUMBNAIL_CHROME: (f64, f64) = (12.0, 56.0);
-const THUMBNAIL_SCREEN_MARGIN: f64 = 14.0;
+/// Card frame (14 px shadow inset + 6 px preview padding + 1 px image border on
+/// each side) plus the 38 px message row under the framed preview.
+const THUMBNAIL_CHROME: (f64, f64) = (42.0, 80.0);
+/// Keep the visible card 20 px from the screen work-area edges (6 + 14 inset).
+const THUMBNAIL_SCREEN_MARGIN: f64 = 6.0;
 
 /// Window size for a thumbnail of a `width` × `height` px image.
 fn thumbnail_window_size(width: f64, height: f64) -> (f64, f64) {
@@ -1036,12 +1038,20 @@ static NEXT_PREVIEW_DRAG_ID: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
 static ACTIVE_FEEDBACK_ID: Mutex<Option<u64>> = Mutex::new(None);
 
+fn feedback_monitor(app: &tauri::AppHandle) -> Option<tauri::Monitor> {
+    captured_monitor(app)
+        .ok()
+        .flatten()
+        .or_else(|| app.get_webview_window("main")?.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+}
+
 fn place_thumbnail_window(
     app: &tauri::AppHandle,
     window: &tauri::WebviewWindow,
     image: &std::path::Path,
 ) {
-    let Some(mon) = captured_monitor(app).ok().flatten() else {
+    let Some(mon) = feedback_monitor(app) else {
         return;
     };
     let (width, height) = capture::png_dimensions(image).unwrap_or((1, 1));
@@ -1063,7 +1073,7 @@ fn place_thumbnail_window(
 }
 
 fn place_feedback_window(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
-    let Some(mon) = captured_monitor(app).ok().flatten() else {
+    let Some(mon) = feedback_monitor(app) else {
         return;
     };
     let scale = mon.scale_factor();
@@ -1496,12 +1506,12 @@ mod tests {
     #[test]
     fn thumbnail_window_fits_the_image_without_upscaling() {
         // A wide image is limited by the maximum width.
-        assert_eq!(thumbnail_window_size(2800.0, 1000.0), (292.0, 156.0));
+        assert_eq!(thumbnail_window_size(2800.0, 1000.0), (322.0, 180.0));
         // A tall image is limited by the maximum height, and the row keeps its width.
-        assert_eq!(thumbnail_window_size(500.0, 1800.0), (232.0, 236.0));
+        assert_eq!(thumbnail_window_size(500.0, 1800.0), (262.0, 260.0));
         // A small image keeps its size, within the minimum card.
-        assert_eq!(thumbnail_window_size(240.0, 100.0), (252.0, 156.0));
-        assert_eq!(thumbnail_window_size(20.0, 10.0), (232.0, 128.0));
+        assert_eq!(thumbnail_window_size(240.0, 100.0), (282.0, 180.0));
+        assert_eq!(thumbnail_window_size(20.0, 10.0), (262.0, 152.0));
     }
 
     #[test]

@@ -273,6 +273,36 @@ mod tests {
             assert!(res.is_err());
         }
     }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_normalizes_drive_and_unc_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\thuc\Desktop\a.png")),
+            std::path::PathBuf::from(r"C:\Users\thuc\Desktop\a.png")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\a.png")),
+            std::path::PathBuf::from(r"\\server\share\a.png")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"C:\Users\thuc\Desktop\a.png")),
+            std::path::PathBuf::from(r"C:\Users\thuc\Desktop\a.png")
+        );
+    }
+}
+
+/// Strip Windows `\\?\` / `\\?\UNC\` verbatim prefixes added by
+/// `std::fs::canonicalize`, because `explorer.exe /select` fails on them.
+#[cfg(any(target_os = "windows", test))]
+fn strip_windows_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(local) = raw.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(local)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// Select a saved file in File Explorer. The path comes from a validated IPC
@@ -282,8 +312,9 @@ mod tests {
 pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
+    let explorer_path = strip_windows_verbatim_prefix(path);
     std::process::Command::new("explorer")
-        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .raw_arg(format!("/select,\"{}\"", explorer_path.display()))
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("failed to open File Explorer: {e}"))

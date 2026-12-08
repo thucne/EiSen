@@ -81,6 +81,13 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Windows 10 lacks Mica, and Windows 11 Light mode draws a bright Mica pane
+   behind dark-mode text; tint non-overlay windows so white ink stays legible. */
+html.windows-surface,
+html.windows-surface body {
+  background: rgba(15, 16, 21, 0.88);
+}
+
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

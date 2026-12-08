@@ -33,4 +33,39 @@ describe("route history handoff", () => {
     h.listeners.get("show-history")?.({ payload: undefined });
     expect(h.goto).toHaveBeenCalledWith("/");
   });
+
+  it("marks non-overlay Windows routes with windows-surface and skips overlay/feedback", () => {
+    const origUa = navigator.userAgent;
+    const origPath = window.location.pathname;
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+    try {
+      document.documentElement.classList.remove("windows-surface");
+      window.history.replaceState({}, "", "/");
+      const hub = render(Layout, { props: { children: emptyChildren } });
+      expect(document.documentElement.classList.contains("windows-surface")).toBe(true);
+      hub.unmount();
+
+      document.documentElement.classList.remove("windows-surface");
+      window.history.replaceState({}, "", "/overlay");
+      const ov = render(Layout, { props: { children: emptyChildren } });
+      expect(document.documentElement.classList.contains("windows-surface")).toBe(false);
+      ov.unmount();
+
+      document.documentElement.classList.remove("windows-surface");
+      window.history.replaceState({}, "", "/feedback");
+      const fb = render(Layout, { props: { children: emptyChildren } });
+      expect(document.documentElement.classList.contains("windows-surface")).toBe(false);
+      fb.unmount();
+    } finally {
+      document.documentElement.classList.remove("windows-surface");
+      window.history.replaceState({}, "", origPath);
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: origUa,
+      });
+    }
+  });
 });

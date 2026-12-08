@@ -133,6 +133,12 @@ describe("EditorToolbar", () => {
     expect(handlers.onredo).not.toHaveBeenCalled();
   });
 
+  it("uses Ctrl in undo/redo tooltips when modKey is Ctrl", () => {
+    renderToolbar({ modKey: "Ctrl" });
+    expect(screen.getByRole("button", { name: `${en.actions.undo} (Ctrl+Z)` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `${en.actions.redo} (Ctrl+Shift+Z)` })).toBeTruthy();
+  });
+
   it("collapses to the minimal pill bar and expands via callback", async () => {
     const collapsedView = renderToolbar({ collapsed: true });
     expect(collapsedView.container.querySelector(".floating-toolbar.collapsed")).toBeTruthy();

@@ -12,10 +12,23 @@ export interface ChangelogEntry {
 export const changelog: ChangelogEntry[] = [
   {
     version: releaseMetadata.mac.version,
-    date: '2026-11-22',
+    date: '2026-12-08',
     platform: releaseMetadata.windowsStore.version === releaseMetadata.mac.version
       ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version})`
       : 'macOS',
+    en: [
+      'Framed the floating capture preview card with uniform 6 px padding, concentric rounded corners, a crisp 1 px image hairline, and a soft outer shadow so light and dark captures stay balanced.',
+      'Improved Windows compatibility: forced dark Mica + dark backdrop fallback for Windows 10/11 Light mode legibility, fixed File Explorer "Show in folder" for canonicalized paths, added monitor fallback for feedback toasts, and showed Ctrl shortcut labels on Windows.',
+    ],
+    vi: [
+      'Tinh chỉnh khung thẻ xem trước nổi sau khi chụp với khoảng đệm đều 6 px 4 cạnh, bo góc đồng tâm, đường viền hairline ôm sát ảnh và bóng đổ mềm tự nhiên trên cả nền sáng lẫn nền tối.',
+      'Khắc phục lỗi trên Windows: ép nền Mica tối và lớp phủ tối cho Windows 10/11 Light mode dễ đọc, sửa nút Mở thư mục trong File Explorer, bổ sung màn hình dự phòng cho thông báo và hiển thị nhãn phím tắt Ctrl đúng chuẩn Windows.',
+    ],
+  },
+  {
+    version: '1.1.3',
+    date: '2026-11-22',
+    platform: 'macOS',
     en: [
       'Dragging the floating capture preview on Mac now moves the entire preview card frame smoothly with the cursor, gliding back if released or fading out on drop.',
       'macOS Dock & Recent Applications stay hidden from initial launch by configuring Accessory activation policy before the event loop starts.',
