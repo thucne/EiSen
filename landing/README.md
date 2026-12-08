@@ -22,7 +22,7 @@ Built with **Astro 5** and **Tailwind CSS**. Fully static, lightweight client sc
   - Dark Glassmorphism matching the EiSen native desktop app
   - Local variable fonts (`Plus Jakarta Sans` & `JetBrains Mono`)
 - **Direct Downloads & Fast Redirects:**
-  - `/download/windows` and `/exe` 302 to the v1.0.2 GitHub Release NSIS fallback `EiSen_1.0.2_x64-setup.exe` (2,730,567 bytes / 2.73 MB download)
+  - `/download/windows` and `/exe` 302 to the v1.1.4 GitHub Release NSIS fallback `EiSen_1.1.4_x64-setup.exe` (2,773,099 bytes / 2.77 MB download)
   - `/download/mac` and `/dmg` redirect to the Apple Silicon DMG for the version in `release-metadata.json`.
   - Verify the actual file size and update `public/_redirects` with the metadata when a release ships.
   - Also: `/download`, `/releases`, `/github`

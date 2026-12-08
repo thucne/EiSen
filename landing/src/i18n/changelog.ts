@@ -15,7 +15,7 @@ export const changelog: ChangelogEntry[] = [
     date: '2026-12-08',
     platform: releaseMetadata.windowsStore.version === releaseMetadata.mac.version
       ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version})`
-      : 'macOS',
+      : `macOS, Windows (direct .exe v${releaseMetadata.windowsDirect.version}; Microsoft Store v${releaseMetadata.windowsStore.version})`,
     en: [
       'Framed the floating capture preview card with uniform 6 px padding, concentric rounded corners, a crisp 1 px image hairline, and a soft outer shadow so light and dark captures stay balanced.',
       'Improved Windows compatibility: forced dark Mica + dark backdrop fallback for Windows 10/11 Light mode legibility, fixed File Explorer "Show in folder" for canonicalized paths, added monitor fallback for feedback toasts, and showed Ctrl shortcut labels on Windows.',
