@@ -17,6 +17,19 @@ export const changelog: ChangelogEntry[] = [
       ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version} & direct .exe)`
       : `macOS, Windows (direct .exe v${releaseMetadata.windowsDirect.version}; Microsoft Store v${releaseMetadata.windowsStore.version})`,
     en: [
+      'Fixed multi-monitor capture overlay cross-talk by targeting per-window Tauri lifecycle listeners (WebviewWindow) with targetLabel verification, preventing secondary display images and coordinates from overwriting the primary overlay.',
+      'Cleared sibling overlay imagery and selection state via overlay-reset when committing or cancelling from another screen, and aligned remaining commit/reopen overlay pool handling.',
+    ],
+    vi: [
+      'Sửa lỗi chồng chéo giữa các overlay đa màn hình bằng cách định tuyến đúng listener theo từng cửa sổ (WebviewWindow) và kiểm tra targetLabel, giúp màn hình chính không bị ghi đè ảnh chụp hay sai tọa độ/DPI của màn hình phụ.',
+      'Tự động xóa ảnh nền và khung chọn trên các màn hình còn lại thông qua overlay-reset khi hoàn tất hoặc hủy chụp, đồng thời đồng bộ xử lý pool overlay khi mở lại hoặc gặp lỗi.',
+    ],
+  },
+  {
+    version: '1.2.0',
+    date: '2026-12-09',
+    platform: 'macOS, Windows (direct .exe v1.2.0)',
+    en: [
       'Added multi-monitor spanning capture across macOS and Windows: drag, resize, or pan selections across multiple displays (including mixed Retina and standard-DPI screens) with single-screen fast-path cropping and transparent-gap compositing.',
       'Added customizable Redact fills (Solid, Stripes, Crosshatch, Mosaic) and a dedicated redaction color picker with Eyedropper support.',
       'Added a signed in-app updater (latest.json) for direct macOS DMG and Windows NSIS builds with optional daily background checks and manual check from the tray or Settings, while keeping Microsoft Store MSIX builds isolated.',
