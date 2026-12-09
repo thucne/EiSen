@@ -33,6 +33,7 @@
   type Interaction = "idle" | "drawing" | "moving" | "resizing";
 
   interface ParsedCaptureReady {
+    targetLabel: string | null;
     sessionId: string | null;
     displayIndex: number;
     display: OverlayDisplay | null;
@@ -97,6 +98,7 @@
   function readCaptureReady(payload: unknown): ParsedCaptureReady | null {
     if (typeof payload === "string" && payload.length > 0) {
       return {
+        targetLabel: null,
         sessionId: null,
         displayIndex: 0,
         display: null,
@@ -121,10 +123,15 @@
       typeof record.displayIndex === "number" && Number.isInteger(record.displayIndex)
         ? record.displayIndex
         : 0;
+    const targetLabel =
+      typeof record.targetLabel === "string" && record.targetLabel.length > 0
+        ? record.targetLabel
+        : null;
     const sessionId = typeof record.sessionId === "string" ? record.sessionId : null;
     const isCursorDisplay =
       typeof record.isCursorDisplay === "boolean" ? record.isCursorDisplay : true;
     return {
+      targetLabel,
       sessionId,
       displayIndex,
       display,
@@ -282,7 +289,7 @@
     });
   }
 
-  async function hideOverlay() {
+  function clearOverlayState() {
     cancelPendingSyncRaf();
     imageSrc = null;
     committed = null;
@@ -293,6 +300,17 @@
     resizeAnchor = null;
     start = { x: 0, y: 0 };
     current = { x: 0, y: 0 };
+  }
+
+  function emitOverlayReset(targetSessionId: string | null) {
+    if (allDisplays.length <= 1) return;
+    Promise.resolve(emit("overlay-reset", targetSessionId)).catch(() => {});
+  }
+
+  async function hideOverlay() {
+    const prevSessionId = sessionId;
+    clearOverlayState();
+    emitOverlayReset(prevSessionId);
     try {
       const w = getCurrentWindow();
       await w.hide();
@@ -357,12 +375,9 @@
       } else {
         await invoke("cmd_open_in_editor", { path: session.path, committed: true });
         if (version !== captureVersion) return;
-        imageSrc = null;
-        committed = null;
-        sourcePath = null;
-        sessionId = null;
-        selectionConfirmed = false;
-        interaction = "idle";
+        const prevSessionId = sessionId;
+        clearOverlayState();
+        emitOverlayReset(prevSessionId);
       }
     } catch (err) {
       if (version === captureVersion) {
@@ -556,6 +571,15 @@
   onMount(() => {
     let disposed = false;
     let unsubs: UnlistenFn[] = [];
+    let currentWindowLabel = "";
+    try {
+      currentWindowLabel = getCurrentWindow().label ?? "";
+    } catch {
+      currentWindowLabel = "";
+    }
+    const windowTarget = currentWindowLabel
+      ? { target: { kind: "WebviewWindow" as const, label: currentWindowLabel } }
+      : undefined;
 
     void initLang();
 
@@ -563,6 +587,9 @@
       listen("capture-ready", (event) => {
         const ready = readCaptureReady(event.payload);
         if (!ready) return;
+        if (ready.targetLabel && currentWindowLabel && ready.targetLabel !== currentWindowLabel) {
+          return;
+        }
         cancelPendingSyncRaf();
         captureVersion += 1;
         sourcePath = ready.path;
@@ -597,7 +624,7 @@
         start = { x: 0, y: 0 };
         current = { x: 0, y: 0 };
         toast = null;
-      }),
+      }, windowTarget),
 
       listen<unknown>("fullscreen-ready", ({ payload }) => {
         const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
@@ -617,7 +644,7 @@
         } else {
           anchorDisplayIndex = displayIndex;
         }
-      }),
+      }, windowTarget),
 
       listen<unknown>("region-ready", ({ payload }) => {
         if (!payload || typeof payload !== "object") return;
@@ -646,7 +673,7 @@
         } else {
           anchorDisplayIndex = resolveAnchorDisplayIndex(null, rect, displayList, displayIndex);
         }
-      }),
+      }, windowTarget),
 
       listen<SelectionSyncPayload>("overlay-selection-sync", ({ payload }) => {
         if (!payload || typeof payload !== "object") return;
@@ -660,11 +687,17 @@
         spaceDown = payload.spaceDown;
       }),
 
+      listen<string | null>("overlay-reset", ({ payload }) => {
+        if (payload == null || payload === sessionId) {
+          clearOverlayState();
+        }
+      }),
+
       listen<string | null>("capture-cancel", ({ payload }) => {
         if (payload == null || payload === sourcePath || payload === committed?.path) {
           void cancelCapture();
         }
-      }),
+      }, windowTarget),
     ]).then((resolved) => {
       if (disposed) {
         resolved.forEach((un) => un());

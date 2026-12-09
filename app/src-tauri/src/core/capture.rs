@@ -934,8 +934,8 @@ pub(crate) fn hide_all_overlays(app: &tauri::AppHandle) {
     }
 }
 
-pub(crate) fn show_all_overlays(app: &tauri::AppHandle) {
-    for win in all_overlay_windows(app) {
+pub(crate) fn show_active_overlays(app: &tauri::AppHandle, count: usize) {
+    for win in all_overlay_windows(app).into_iter().take(count.max(1)) {
         let _ = win.show();
     }
 }
@@ -1041,6 +1041,7 @@ impl From<&DisplayDescriptor> for OverlayDisplayInfo {
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CaptureReady {
+    pub target_label: String,
     pub session_id: String,
     pub display_index: usize,
     pub display: OverlayDisplayInfo,
@@ -1264,7 +1265,9 @@ fn begin_capture_on(
     let emit_started = Instant::now();
     for (idx, (ov, cap)) in overlays.iter().zip(live.captures.iter()).enumerate() {
         let path_str = cap.image_path.to_string_lossy().to_string();
+        let target_label = ov.label().to_string();
         let payload = CaptureReady {
+            target_label: target_label.clone(),
             session_id: live.session_id.clone(),
             display_index: idx,
             display: all_displays[idx].clone(),
@@ -1278,7 +1281,7 @@ fn begin_capture_on(
             Some(app),
             "emit capture-ready",
             ov.emit_to(
-                tauri::EventTarget::webview_window(ov.label()),
+                tauri::EventTarget::webview_window(&target_label),
                 "capture-ready",
                 payload,
             )

@@ -64,6 +64,10 @@ async fn cmd_commit_region(
     if let Some(source_path) = source_path.as_deref() {
         orchestrator.require_capture_path(source_path)?;
     }
+    let active_overlay_count = orchestrator
+        .live_session()
+        .map(|live| live.captures.len())
+        .unwrap_or(1);
     // Hide all overlays synchronously BEFORE the compute: the user must get
     // immediate visual feedback that the selection was accepted.
     capture::hide_all_overlays(&app);
@@ -92,7 +96,7 @@ async fn cmd_commit_region(
             Ok(session)
         }
         Err(e) => {
-            capture::show_all_overlays(&app);
+            capture::show_active_overlays(&app, active_overlay_count);
             Err(e)
         }
     }
@@ -687,9 +691,7 @@ async fn cmd_open_in_editor(
     let _claim = claim_capture_action(orchestrator.inner())?;
     if committed.unwrap_or(false) {
         orchestrator.committed_path(Some(&path))?;
-        if let Some(overlay) = app.get_webview_window("overlay") {
-            overlay.hide().map_err(|e| e.to_string())?;
-        }
+        capture::hide_all_overlays(&app);
         sound::play(SoundEffect::Shutter, app_config(&app).play_sounds);
         return show_editor(&app, orchestrator.inner()).map_err(|e| e.to_string());
     }
@@ -699,12 +701,13 @@ async fn cmd_open_in_editor(
     // before the orchestrator touches it. The hub legitimately sends
     // previously-SAVED paths from save_dir, which the extra roots keep working.
     let allowed = validate_capture_file(&app, std::path::Path::new(&path))?;
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        if overlay.is_visible().unwrap_or(false) {
-            return Err(
-                "a capture is in progress; finish or cancel it before reopening".to_string(),
-            );
-        }
+    if capture::all_overlay_windows(&app)
+        .iter()
+        .any(|overlay| overlay.is_visible().unwrap_or(false))
+    {
+        return Err(
+            "a capture is in progress; finish or cancel it before reopening".to_string(),
+        );
     }
     let capture = Arc::clone(orchestrator.inner());
     tauri::async_runtime::spawn_blocking(move || capture.reopen(&allowed))

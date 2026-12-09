@@ -7,7 +7,9 @@ const h = vi.hoisted(() => ({
   emit: vi.fn().mockResolvedValue(undefined),
   hide: vi.fn().mockResolvedValue(undefined),
   show: vi.fn().mockResolvedValue(undefined),
+  windowLabel: "overlay-0",
   listeners: new Map<string, (e: { payload: unknown }) => void>(),
+  listenerOptions: new Map<string, unknown>(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -17,14 +19,18 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@tauri-apps/api/event", () => ({
   emit: h.emit,
-  listen: (event: string, cb: (e: { payload: unknown }) => void) => {
+  listen: (event: string, cb: (e: { payload: unknown }) => void, options?: unknown) => {
     h.listeners.set(event, cb);
-    return Promise.resolve(() => h.listeners.delete(event));
+    h.listenerOptions.set(event, options);
+    return Promise.resolve(() => {
+      h.listeners.delete(event);
+      h.listenerOptions.delete(event);
+    });
   },
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ hide: h.hide, show: h.show }),
+  getCurrentWindow: () => ({ label: h.windowLabel, hide: h.hide, show: h.show }),
 }));
 
 import OverlayPage from "./+page.svelte";
@@ -46,7 +52,9 @@ beforeEach(() => {
   h.emit.mockClear();
   h.hide.mockClear();
   h.show.mockClear();
+  h.windowLabel = "overlay-0";
   h.listeners.clear();
+  h.listenerOptions.clear();
   Element.prototype.setPointerCapture ??= vi.fn();
   Element.prototype.releasePointerCapture ??= vi.fn();
 });
@@ -556,5 +564,137 @@ describe("multi-monitor overlay synchronization", () => {
         selectionConfirmed: true,
       }),
     );
+  });
+
+  it("targets per-window lifecycle events to this WebviewWindow and leaves sync/reset global", async () => {
+    h.windowLabel = "overlay-0";
+    render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("overlay-reset")).toBe(true));
+
+    const expectedTarget = { target: { kind: "WebviewWindow", label: "overlay-0" } };
+    expect(h.listenerOptions.get("capture-ready")).toEqual(expectedTarget);
+    expect(h.listenerOptions.get("fullscreen-ready")).toEqual(expectedTarget);
+    expect(h.listenerOptions.get("region-ready")).toEqual(expectedTarget);
+    expect(h.listenerOptions.get("capture-cancel")).toEqual(expectedTarget);
+    expect(h.listenerOptions.get("overlay-selection-sync")).toBeUndefined();
+    expect(h.listenerOptions.get("overlay-reset")).toBeUndefined();
+  });
+
+  it("ignores stray capture-ready payloads aimed at another overlay window", async () => {
+    const macAndBetterDisplay = [
+      {
+        id: "1",
+        index: 0,
+        virtualRect: { left: 0, top: 0, width: 1512, height: 982 },
+        scale: 2,
+        cssPerVirtual: 1,
+        pixelsPerVirtual: 2,
+        isPrimary: true,
+      },
+      {
+        id: "4",
+        index: 1,
+        virtualRect: { left: -1280, top: 0, width: 1280, height: 720 },
+        scale: 1,
+        cssPerVirtual: 1,
+        pixelsPerVirtual: 1,
+        isPrimary: false,
+      },
+    ];
+    h.windowLabel = "overlay-0";
+    const { container } = render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("capture-ready")).toBe(true));
+
+    emit("capture-ready", {
+      targetLabel: "overlay-0",
+      sessionId: "cap-9",
+      displayIndex: 0,
+      display: macAndBetterDisplay[0],
+      allDisplays: macAndBetterDisplay,
+      path: "/tmp/eisen-full-0.png",
+      scale: 2,
+      isCursorDisplay: true,
+    });
+    // Stray payload meant for overlay-1 must not overwrite overlay-0's state
+    emit("capture-ready", {
+      targetLabel: "overlay-1",
+      sessionId: "cap-9",
+      displayIndex: 1,
+      display: macAndBetterDisplay[1],
+      allDisplays: macAndBetterDisplay,
+      path: "/tmp/eisen-full-1.png",
+      scale: 1,
+      isCursorDisplay: false,
+    });
+    await tick();
+
+    const img = container.querySelector(".full-screen-img") as HTMLImageElement;
+    expect(img.getAttribute("src")).toContain(encodeURIComponent("/tmp/eisen-full-0.png"));
+    expect(img.getAttribute("src")).not.toContain(encodeURIComponent("/tmp/eisen-full-1.png"));
+
+    const viewport = container.querySelector(".overlay-viewport")!;
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(viewport, { clientX: 1400, clientY: 900 });
+    fireEvent.pointerUp(viewport, { button: 0, clientX: 1400, clientY: 900 });
+    await tick();
+
+    expect(screen.getByText("2600 × 1600 px")).toBeTruthy();
+    const frame = container.querySelector(".crop-frame") as HTMLElement;
+    expect(frame.style.left).toBe("100px");
+    expect(frame.style.top).toBe("100px");
+    expect(frame.style.width).toBe("1300px");
+    expect(frame.style.height).toBe("800px");
+
+    const dimmers = [...container.querySelectorAll(".dimmer-box")] as HTMLElement[];
+    expect(dimmers).toHaveLength(4);
+    expect(dimmers[0].style.height).toBe("100px");
+    expect(dimmers[1].style.top).toBe("900px");
+    expect(dimmers[2].style.width).toBe("100px");
+    expect(dimmers[2].style.height).toBe("800px");
+    expect(dimmers[3].style.left).toBe("1400px");
+    expect(dimmers[3].style.height).toBe("800px");
+  });
+
+  it("clears image and selection state on a sibling overlay when overlay-reset matches sessionId", async () => {
+    h.windowLabel = "overlay-1";
+    const { container } = render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("overlay-reset")).toBe(true));
+
+    emit("capture-ready", {
+      targetLabel: "overlay-1",
+      sessionId: "cap-10",
+      displayIndex: 1,
+      display: twoDisplays[1],
+      allDisplays: twoDisplays,
+      path: "/tmp/eisen-full-1.png",
+      scale: 1,
+      isCursorDisplay: false,
+    });
+    emit("overlay-selection-sync", {
+      sessionId: "cap-10",
+      sourceDisplayIndex: 0,
+      start: { x: 900, y: 100 },
+      current: { x: 1300, y: 300 },
+      interaction: "idle",
+      selectionConfirmed: true,
+      anchorDisplayIndex: 1,
+      shiftDown: false,
+      spaceDown: false,
+    });
+    await tick();
+
+    expect(container.querySelector(".full-screen-img")).toBeTruthy();
+    expect(container.querySelector(".crop-frame")).toBeTruthy();
+
+    // Unrelated sessionId must leave overlay intact
+    emit("overlay-reset", "cap-other");
+    await tick();
+    expect(container.querySelector(".full-screen-img")).toBeTruthy();
+    expect(container.querySelector(".crop-frame")).toBeTruthy();
+
+    emit("overlay-reset", "cap-10");
+    await tick();
+    expect(container.querySelector(".full-screen-img")).toBeNull();
+    expect(container.querySelector(".crop-frame")).toBeNull();
   });
 });
