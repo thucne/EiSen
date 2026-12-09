@@ -169,10 +169,19 @@
     }
   }
 
-  function releaseCapture(e?: PointerEvent) {
-    if (!e) return;
+  function captureSwipePointer(e: PointerEvent) {
+    if (!thumbnailEl) return;
     try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      thumbnailEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignored
+    }
+  }
+
+  function releaseCapture(e?: PointerEvent) {
+    if (!e || !thumbnailEl) return;
+    try {
+      thumbnailEl.releasePointerCapture(e.pointerId);
     } catch {
       // Ignored
     }
@@ -227,11 +236,6 @@
       resetWheelGesture();
       resetSwipe();
       pauseDismiss();
-      try {
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      } catch {
-        // Ignored
-      }
     } else {
       pressedAt = null;
       pointerSamples = [];
@@ -265,6 +269,7 @@
     if (dx > 0 && absDy <= dx * SWIPE_MAX_SLOPE) {
       swiping = true;
       swipeOffset = dx;
+      captureSwipePointer(e);
       pauseDismiss();
       return;
     }
@@ -274,6 +279,7 @@
 
   function onPreviewPointerUp(e?: PointerEvent) {
     releaseCapture(e);
+    if (!pressedAt && !swiping) return;
     if (swiping && !isSlidingOut) {
       const flicked =
         swipeOffset >= SWIPE_FLICK_MIN_PX &&
@@ -285,6 +291,13 @@
         scheduleDismiss();
       }
     } else if (!dragging && !isSlidingOut) {
+      if (
+        e &&
+        pressedAt &&
+        Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) >= DRAG_THRESHOLD_PX
+      ) {
+        suppressNextClick = true;
+      }
       scheduleDismiss();
     }
     pressedAt = null;
@@ -426,6 +439,12 @@
   });
 </script>
 
+<svelte:window
+  onpointermove={onPreviewPointerMove}
+  onpointerup={onPreviewPointerUp}
+  onpointercancel={onPreviewPointerCancel}
+/>
+
 {#if feedback?.preview}
   <div
     bind:this={thumbnailEl}
@@ -437,6 +456,7 @@
     role="status"
     onpointerenter={onThumbnailPointerEnter}
     onpointerleave={onThumbnailPointerLeave}
+    onlostpointercapture={() => onPreviewPointerCancel()}
     onwheel={onWheel}
   >
     <button
@@ -446,10 +466,6 @@
       aria-label={t.feedback.openInEditor}
       title={t.feedback.openInEditor}
       onpointerdown={onPreviewPointerDown}
-      onpointermove={onPreviewPointerMove}
-      onpointerup={onPreviewPointerUp}
-      onpointercancel={onPreviewPointerCancel}
-      onlostpointercapture={() => onPreviewPointerCancel()}
       onclick={openPreview}
     >
       <span class="preview-stage">

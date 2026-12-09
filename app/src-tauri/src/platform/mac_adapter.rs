@@ -376,6 +376,7 @@ fn reset_feedback_window_state(win: &objc2_app_kit::NSWindow) {
     FEEDBACK_WINDOW_GEN.with(|slot| slot.set(slot.get().wrapping_add(1)));
     ACTIVE_FEEDBACK_DRAG_ID.with(|slot| slot.set(None));
     FEEDBACK_HOME_FRAME.with(|slot| slot.set(None));
+    release_webview_mouse_press(win);
     stop_feedback_animations(win, true);
     win.setIgnoresMouseEvents(false);
     win.setAlphaValue(1.0);
@@ -762,6 +763,7 @@ mod file_drag {
                         if let Ok(ns_win_ptr) = window.ns_window() {
                             let win: &NSWindow = unsafe { &*(ns_win_ptr as *mut NSWindow) };
                             win.setIgnoresMouseEvents(false);
+                            super::release_webview_mouse_press(win);
 
                             match drag_outcome_for_operation(operation.0) {
                                 DragOutcome::Cancelled => {
@@ -925,6 +927,64 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static FEEDBACK_EVENT_MONITOR: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> =
         const { std::cell::RefCell::new(None) };
+    static FEEDBACK_NEEDS_MOUSE_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Find the nested `WKWebView` inside a Tauri window's content view.
+#[cfg(target_os = "macos")]
+fn find_wk_webview(
+    content_view: objc2::rc::Retained<objc2_app_kit::NSView>,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, Bool};
+
+    let wk_cls = AnyClass::get(c"WKWebView")?;
+    let mut stack = vec![content_view];
+    while let Some(view) = stack.pop() {
+        let is_wk: Bool = unsafe { msg_send![&*view, isKindOfClass: wk_cls] };
+        if is_wk.as_bool() {
+            return Some(view);
+        }
+        let subviews = view.subviews();
+        for i in 0..subviews.count() {
+            stack.push(subviews.objectAtIndex(i));
+        }
+    }
+    None
+}
+
+/// Deliver a matching synthetic `LeftMouseUp` off-card to `WKWebView` after a
+/// native `NSDraggingSession` consumes the real mouse-up event. Without this,
+/// WebKit keeps pointer `1` marked pressed, causing the next press to emit
+/// `pointermove` instead of `pointerdown` and fall back to opening the editor.
+#[cfg(target_os = "macos")]
+fn release_webview_mouse_press(win: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+
+    if !FEEDBACK_NEEDS_MOUSE_UP.with(|slot| slot.replace(false)) {
+        return;
+    }
+    let Some(content_view) = win.contentView() else {
+        return;
+    };
+    let Some(webview) = find_wk_webview(content_view) else {
+        return;
+    };
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::LeftMouseUp,
+        NSPoint::new(-1.0, -1.0),
+        NSEventModifierFlags::empty(),
+        0.0,
+        win.windowNumber(),
+        None,
+        0,
+        1,
+        0.0,
+    );
+    if let Some(event) = event {
+        webview.mouseUp(&event);
+    }
 }
 
 /// Begin dragging `path` from `window`, moving the whole preview window with the pointer.
@@ -1019,6 +1079,7 @@ pub fn start_file_drag(
     FILE_DRAG_SOURCES.with(|sources| {
         sources.borrow_mut().insert(drag_id, source.clone());
     });
+    FEEDBACK_NEEDS_MOUSE_UP.with(|slot| slot.set(true));
     let session = view.beginDraggingSessionWithItems_event_source(
         &NSArray::from_retained_slice(&[item]),
         &event,

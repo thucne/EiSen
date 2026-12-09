@@ -161,6 +161,37 @@ describe("floating thumbnail", () => {
     );
   });
 
+  it("starts a second native file drag after a cancelled drag instead of opening the editor", async () => {
+    const preview = await showThumbnail();
+    await fireEvent.pointerDown(preview, { button: 0, clientX: 10, clientY: 10 });
+    await fireEvent.pointerMove(preview, { clientX: 0, clientY: 10 });
+    await fireEvent.pointerUp(window, { clientX: -1, clientY: -1 });
+    h.listeners.get("feedback-drag-ended")!({ payload: 1 });
+    await tick();
+
+    await fireEvent.pointerDown(preview, { button: 0, clientX: 10, clientY: 10 });
+    await fireEvent.pointerMove(preview, { clientX: 10, clientY: -20 });
+    expect(h.invoke.mock.calls.filter(([cmd]) => cmd === "cmd_start_preview_drag")).toHaveLength(2);
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_open_in_editor", expect.anything());
+  });
+
+  it("does not open the editor when pointer release jumps past the drag threshold", async () => {
+    const preview = await showThumbnail();
+    await fireEvent.pointerDown(preview, { button: 0, clientX: 10, clientY: 10 });
+    await fireEvent.pointerUp(window, { clientX: 40, clientY: 10 });
+    await fireEvent.click(preview);
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_open_in_editor", expect.anything());
+  });
+
+  it("tracks a cancelled swipe via window pointer events without opening the editor", async () => {
+    const preview = await showThumbnail();
+    await fireEvent.pointerDown(preview, { button: 0, clientX: 10, clientY: 10 });
+    await fireEvent.pointerMove(window, { clientX: 60, clientY: 10 });
+    await fireEvent.pointerUp(window, { clientX: 60, clientY: 10 });
+    await fireEvent.click(preview);
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_open_in_editor", expect.anything());
+  });
+
   it("does not dismiss while hovered or dragged, and resumes after the drag", async () => {
     const preview = await showThumbnail();
     vi.useFakeTimers();

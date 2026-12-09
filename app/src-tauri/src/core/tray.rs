@@ -125,19 +125,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-    } else if let Ok(window) = tauri::WebviewWindowBuilder::new(
-        app,
-        "main",
-        tauri::WebviewUrl::App("/".into()),
-    )
-    .title("EiSen")
-    .inner_size(800.0, 600.0)
-    .transparent(true)
-    .skip_taskbar(true)
-    .build()
-    {
-        let _ = crate::apply_window_glass(&window);
-        let _ = window.show();
+    } else if let Ok(window) = crate::build_main_window(app, true) {
         let _ = window.set_focus();
     }
 }

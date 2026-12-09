@@ -81,11 +81,11 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Windows 10 lacks Mica, and Windows 11 Light mode draws a bright Mica pane
-   behind dark-mode text; tint non-overlay windows so white ink stays legible. */
+/* Windows decorated windows use an opaque dark surface (#0f1015) so text
+   stays sharp without transparent WebView2/DWM compositing conflicts. */
 html.windows-surface,
 html.windows-surface body {
-  background: rgba(15, 16, 21, 0.88);
+  background: var(--bg-dark);
 }
 
 /* Custom Scrollbars */

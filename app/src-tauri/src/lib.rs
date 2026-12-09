@@ -455,21 +455,74 @@ fn compute_editor_physical_geometry(
     )
 }
 
-/// One system glass layer behind the hub and the editor.
-/// Liquid Glass on macOS 26, vibrancy on older macOS, dark Mica on Windows 11.
-/// The fullscreen overlay is not given this effect.
-pub(crate) fn apply_window_glass(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    use tauri::window::{Effect, EffectsBuilder};
-    window.set_effects(
-        EffectsBuilder::new()
-            .effects([
-                Effect::LiquidGlassRegular,
-                Effect::UnderWindowBackground,
-                Effect::MicaDark,
-            ])
-            .radius(16.0)
-            .build(),
+const WINDOWS_SURFACE_RGB: (u8, u8, u8) = (15, 16, 21);
+
+/// Normal decorated windows (`main`, `editor`) use transparency for macOS
+/// vibrancy, while Windows uses an opaque dark surface (`#0f1015`) so WebView2
+/// does not trigger `DwmEnableBlurBehindWindow` + `softbuffer` desyncs.
+fn decorated_window_uses_transparency(is_windows: bool) -> bool {
+    !is_windows
+}
+
+fn configure_surface_window<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let builder = builder.transparent(decorated_window_uses_transparency(cfg!(target_os = "windows")));
+    #[cfg(target_os = "windows")]
+    {
+        let (r, g, b) = WINDOWS_SURFACE_RGB;
+        builder
+            .background_color(tauri::window::Color(r, g, b, 255))
+            .theme(Some(tauri::Theme::Dark))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = WINDOWS_SURFACE_RGB;
+        builder
+    }
+}
+
+/// Create the hub window (`main`) with uniform per-platform surface and glass.
+pub(crate) fn build_main_window<M: tauri::Manager<tauri::Wry>>(
+    manager: &M,
+    visible: bool,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let window = configure_surface_window(
+        WebviewWindowBuilder::new(manager, "main", WebviewUrl::App("/".into()))
+            .title("EiSen")
+            .inner_size(800.0, 600.0)
+            .visible(visible)
+            .skip_taskbar(true),
     )
+    .build()?;
+    let _ = apply_window_glass(&window);
+    Ok(window)
+}
+
+/// One system glass layer behind the hub and the editor on macOS.
+/// On Windows, decorated windows stay opaque `#0f1015` with a dark titlebar
+/// instead of combining `MicaDark` with `transparent(true)`.
+pub(crate) fn apply_window_glass(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::window::{Effect, EffectsBuilder};
+        window.set_effects(
+            EffectsBuilder::new()
+                .effects([
+                    Effect::LiquidGlassRegular,
+                    Effect::UnderWindowBackground,
+                ])
+                .radius(16.0)
+                .build(),
+        )?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.set_theme(Some(tauri::Theme::Dark));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = window;
+    Ok(())
 }
 
 /// The monitor the last capture was taken from.
@@ -510,15 +563,16 @@ fn show_editor(app: &tauri::AppHandle, orchestrator: &CaptureOrchestrator) -> ta
     let window = if let Some(w) = app.get_webview_window("editor") {
         w
     } else {
-        WebviewWindowBuilder::new(app, "editor", WebviewUrl::App("editor".into()))
-            .title(app_config(app).lang.editor_title())
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .transparent(true)
-            .visible(false)
-            .focused(false)
-            .min_inner_size(680.0, 480.0)
-            .build()?
+        configure_surface_window(
+            WebviewWindowBuilder::new(app, "editor", WebviewUrl::App("editor".into()))
+                .title(app_config(app).lang.editor_title())
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .visible(false)
+                .focused(false)
+                .min_inner_size(680.0, 480.0),
+        )
+        .build()?
     };
     let _ = window.set_title(app_config(app).lang.editor_title());
     let _ = apply_window_glass(&window);
@@ -539,8 +593,8 @@ fn show_editor(app: &tauri::AppHandle, orchestrator: &CaptureOrchestrator) -> ta
                     scale,
                 );
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(680.0, 480.0)));
-                let _ = window.set_size(tauri::PhysicalSize::new(target_w, target_h));
                 let _ = window.set_position(tauri::PhysicalPosition::new(target_x, target_y));
+                let _ = window.set_size(tauri::PhysicalSize::new(target_w, target_h));
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -555,8 +609,8 @@ fn show_editor(app: &tauri::AppHandle, orchestrator: &CaptureOrchestrator) -> ta
                 );
 
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(680.0, 480.0)));
-                let _ = window.set_size(tauri::LogicalSize::new(target_w, target_h));
                 let _ = window.set_position(tauri::LogicalPosition::new(target_x, target_y));
+                let _ = window.set_size(tauri::LogicalSize::new(target_w, target_h));
             }
         } else {
             const EXTRA_HEIGHT: f64 = 224.0;
@@ -1266,6 +1320,86 @@ fn configure_macos_background_app<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     app.set_dock_visibility(false);
 }
 
+/// Mirror Tauri's default macOS Edit/File/View/Window menu without `Quit` (`Cmd+Q`)
+/// so pressing `Cmd+Q` during a capture or edit never terminates the background
+/// tray app; users quit intentionally from the menu-bar icon instead.
+#[cfg(target_os = "macos")]
+fn build_macos_menu<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{
+        AboutMetadata, Menu, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+    };
+
+    let pkg_info = app_handle.package_info();
+    let config = app_handle.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    Menu::with_items(
+        app_handle,
+        &[
+            &Submenu::with_items(
+                app_handle,
+                pkg_info.name.clone(),
+                true,
+                &[
+                    &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::services(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::hide(app_handle, None)?,
+                    &PredefinedMenuItem::hide_others(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "File",
+                true,
+                &[&PredefinedMenuItem::close_window(app_handle, None)?],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "Edit",
+                true,
+                &[
+                    &PredefinedMenuItem::undo(app_handle, None)?,
+                    &PredefinedMenuItem::redo(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::cut(app_handle, None)?,
+                    &PredefinedMenuItem::copy(app_handle, None)?,
+                    &PredefinedMenuItem::paste(app_handle, None)?,
+                    &PredefinedMenuItem::select_all(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "View",
+                true,
+                &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+            )?,
+            &Submenu::with_id_and_items(
+                app_handle,
+                WINDOW_SUBMENU_ID,
+                "Window",
+                true,
+                &[
+                    &PredefinedMenuItem::minimize(app_handle, None)?,
+                    &PredefinedMenuItem::maximize(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::close_window(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, "Help", true, &[])?,
+        ],
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "macos")]
@@ -1292,9 +1426,12 @@ pub fn run() {
 #[cfg(target_os = "macos")]
 let builder = {
     let builder = builder;
-    builder.manage(Arc::new(std::sync::Mutex::new(
-        platform::mac_adapter::MonitorRegistry::new(),
-    )))
+    builder
+        .manage(Arc::new(std::sync::Mutex::new(
+            platform::mac_adapter::MonitorRegistry::new(),
+        )))
+        .enable_macos_default_menu(false)
+        .menu(build_macos_menu)
 };
 #[cfg(not(target_os = "macos"))]
 let builder = builder;
@@ -1303,10 +1440,8 @@ let builder = builder;
         .setup(|app| {
             core::capture::cleanup_stale_temp_files();
 
-            if let Some(main) = app.get_webview_window("main") {
-                if let Err(e) = apply_window_glass(&main) {
-                    eprintln!("[eisen] hub glass failed: {e}");
-                }
+            if let Err(e) = build_main_window(app, false) {
+                eprintln!("[eisen] hub window failed: {e}");
             }
 
             let mut cfg = app_config(app.handle());
@@ -1512,6 +1647,13 @@ mod tests {
         // A small image keeps its size, within the minimum card.
         assert_eq!(thumbnail_window_size(240.0, 100.0), (282.0, 180.0));
         assert_eq!(thumbnail_window_size(20.0, 10.0), (262.0, 152.0));
+    }
+
+    #[test]
+    fn decorated_windows_disable_transparency_on_windows_only() {
+        assert!(decorated_window_uses_transparency(false));
+        assert!(!decorated_window_uses_transparency(true));
+        assert_eq!(WINDOWS_SURFACE_RGB, (15, 16, 21));
     }
 
     #[test]

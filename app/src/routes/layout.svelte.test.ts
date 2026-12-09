@@ -68,4 +68,36 @@ describe("route history handoff", () => {
       });
     }
   });
+
+  it("prevents Cmd+Q default handling on macOS without blocking other shortcuts", () => {
+    const origUa = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    });
+    const view = render(Layout, { props: { children: emptyChildren } });
+    try {
+      const cmdQ = new KeyboardEvent("keydown", { key: "q", metaKey: true, cancelable: true });
+      window.dispatchEvent(cmdQ);
+      expect(cmdQ.defaultPrevented).toBe(true);
+
+      const cmdC = new KeyboardEvent("keydown", { key: "c", metaKey: true, cancelable: true });
+      window.dispatchEvent(cmdC);
+      expect(cmdC.defaultPrevented).toBe(false);
+
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      });
+      const winMetaQ = new KeyboardEvent("keydown", { key: "q", metaKey: true, cancelable: true });
+      window.dispatchEvent(winMetaQ);
+      expect(winMetaQ.defaultPrevented).toBe(false);
+    } finally {
+      view.unmount();
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: origUa,
+      });
+    }
+  });
 });

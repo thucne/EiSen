@@ -8,6 +8,19 @@
 
   let { children } = $props();
 
+  function onGlobalKeyDown(e: KeyboardEvent) {
+    if (
+      !isWindowsUserAgent(navigator.userAgent) &&
+      e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key.toLowerCase() === "q"
+    ) {
+      e.preventDefault();
+    }
+  }
+
   onMount(() => {
     const path = window.location.pathname;
     if (
@@ -37,5 +50,7 @@
     };
   });
 </script>
+
+<svelte:window onkeydown={onGlobalKeyDown} />
 
 {@render children()}
