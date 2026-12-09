@@ -17,6 +17,21 @@ export const changelog: ChangelogEntry[] = [
       ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version} & direct .exe)`
       : `macOS, Windows (direct .exe v${releaseMetadata.windowsDirect.version}; Microsoft Store v${releaseMetadata.windowsStore.version})`,
     en: [
+      'Added multi-monitor spanning capture across macOS and Windows: drag, resize, or pan selections across multiple displays (including mixed Retina and standard-DPI screens) with single-screen fast-path cropping and transparent-gap compositing.',
+      'Added customizable Redact fills (Solid, Stripes, Crosshatch, Mosaic) and a dedicated redaction color picker with Eyedropper support.',
+      'Added a signed in-app updater (latest.json) for direct macOS DMG and Windows NSIS builds with optional daily background checks and manual check from the tray or Settings, while keeping Microsoft Store MSIX builds isolated.',
+    ],
+    vi: [
+      'Hỗ trợ chụp kéo xuyên nhiều màn hình trên macOS và Windows: kéo chọn, đổi kích thước và di chuyển khung chụp qua nhiều màn hình (kể cả hỗn hợp Retina 2x và màn hình 1x) với crop từng màn hình hoặc ghép ảnh trong suốt ở vùng trống.',
+      'Nâng cấp công cụ Che (Redact) cho phép chọn 4 mẫu che kín 100% (Đặc, Sọc chéo, Caro, Mosaic) và màu che riêng kèm ống nhỏ mắt hút màu.',
+      'Bổ sung trình kiểm tra và cài đặt cập nhật có chữ ký (latest.json) ngay trong app cho bản tải trực tiếp macOS DMG và Windows NSIS (tách hoàn toàn khỏi bản Microsoft Store MSIX).',
+    ],
+  },
+  {
+    version: '1.1.5',
+    date: '2026-12-09',
+    platform: 'macOS, Windows (Microsoft Store v1.1.5 & direct .exe)',
+    en: [
       'Fixed repeat floating-preview drag on macOS by synthesizing the missing mouse-up reset after a cancelled native file drag so subsequent drags start smoothly instead of opening the editor.',
       'Ignored Cmd + Q globally on macOS (while keeping Close Window on Cmd + W and Quit in the menu bar tray) to prevent accidental termination while capturing, dragging, or editing.',
       'Fixed transparent and offset window rendering on Windows by using solid dark surfaces on the decorated hub and editor windows, unifying main window creation, and setting editor position before size.',
