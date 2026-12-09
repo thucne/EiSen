@@ -1,7 +1,11 @@
 use crate::core::capture::ScreenProvider;
+#[cfg(target_os = "macos")]
 use crate::domain::display::{DisplayDescriptor, DisplayGeometry};
+#[cfg(any(target_os = "macos", test))]
 use crate::domain::region::LogicalRect;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Convert a Cocoa bottom-left `NSScreen::frame()` (`(x, y, w, h)`) into a

@@ -112,16 +112,15 @@ jobs:
             echo "expected one macOS updater tarball and signature, found ${#tarballs[@]} / ${#sigs[@]}" >&2
             exit 1
           fi
+          rm -rf dist-macos
+          mkdir -p dist-macos
+          cp "${dmgs[0]}" "${dmgs[0]}.sha256" "${tarballs[0]}" "${sigs[0]}" dist-macos/
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: |
-            app/src-tauri/target/release/bundle/dmg/*.dmg
-            app/src-tauri/target/release/bundle/dmg/*.dmg.sha256
-            app/src-tauri/target/release/bundle/macos/*.app.tar.gz
-            app/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+          path: dist-macos/*
           if-no-files-found: error
 
   build-windows:
