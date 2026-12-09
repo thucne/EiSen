@@ -51,8 +51,16 @@
       <stop offset=".52" stop-color="#697077"/>
       <stop offset="1" stop-color="#5F6670"/>
     </linearGradient>
+    <linearGradient id="favicon-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F1F4F9"/>
+    </linearGradient>
 
   </defs>
+
+  <rect x="16" y="16" width="992" height="992" rx="224" fill="url(#favicon-bg)" stroke="#E2E8F0" stroke-width="24"/>
+
+  <g transform="translate(27 31) scale(0.94)">
 
   <g id="frame">
     <path d="M396 293H281L228 346V649L281 702H313"
@@ -124,5 +132,6 @@
       <rect x="414" y="624" width="27" height="255" fill="url(#bar-gradient)"/>
       <rect x="470" y="526" width="28" height="389" fill="url(#scan-gradient)"/>
     </g>
+  </g>
   </g>
 </svg>

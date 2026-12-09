@@ -20,8 +20,9 @@ const { locale, title, description, canonicalUrl } = Astro.props;
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="alternate icon" type="image/png" href="/favicon.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
+    <link rel="alternate icon" type="image/png" href="/favicon.png?v=2" />
+    <link rel="apple-touch-icon" href="/favicon.png?v=2" />
     <meta name="theme-color" content="#0f1015" />
     <SeoHead locale={locale} title={title} description={description} canonicalUrl={canonicalUrl} />
     <!-- Set before first paint so phones never flash a DMG button they can't use. -->
