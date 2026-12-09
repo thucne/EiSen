@@ -10,7 +10,16 @@ import { en } from '../i18n/en';
 const t = en.windowsPage;
 const title = t.meta.title;
 const description = t.meta.description;
-const canonicalUrl = 'https://eisen.a302.link/windows';
+const canonicalUrl = 'https://eisen.a302.link/windows/';
+const alternates = {
+  en: 'https://eisen.a302.link/windows/',
+  vi: 'https://eisen.a302.link/vi/windows/',
+  xDefault: 'https://eisen.a302.link/windows/',
+};
+const breadcrumbs = [
+  { name: 'Home', url: 'https://eisen.a302.link/' },
+  { name: 'EiSen for Windows', url: 'https://eisen.a302.link/windows/' },
+];
 
 const comparisonRows = [
   { feature: 'Price', eisen: 'Free', snipping: 'Included with Windows', sharex: 'Free' },
@@ -49,6 +58,9 @@ const faqs = [
   title={title}
   description={description}
   canonicalUrl={canonicalUrl}
+  alternates={alternates}
+  faqs={faqs}
+  breadcrumbs={breadcrumbs}
 >
   <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
     <MacFirstNote locale="en" />

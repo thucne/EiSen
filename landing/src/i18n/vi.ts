@@ -6,11 +6,11 @@ const windowsDirectVersion = releaseMetadata.windowsDirect.version;
 
 export const vi = {
   meta: {
-    title: "EiSen — Ứng Dụng Chụp Màn Hình & Chú Thích Miễn Phí Cho Mac & Windows | Offline & Mã Nguồn Mở",
-    description: "Ứng dụng chụp ảnh nhiều màn hình miễn phí, mã nguồn mở cho Mac và Windows: kéo xuyên màn hình, chú thích, che thông tin bí mật và OCR ngay trên máy. Không tài khoản, không telemetry. Có bản Windows 10/11 trên Microsoft Store.",
+    title: "EiSen — Chụp Màn Hình & OCR Miễn Phí Cho Mac & Windows",
+    description: "Ứng dụng chụp kéo nhiều màn hình miễn phí, mã nguồn mở cho Mac & Windows: che bí mật, đánh số bước và OCR tại máy. Không tài khoản, 0 telemetry.",
     keywords: "chụp màn hình mac windows miễn phí, screenshot mac free, ứng dụng chụp màn hình windows 11, phần mềm chụp ảnh màn hình thay thế snipping tool, thay thế cleanshot x, thay thế sharex, mac screenshot ocr, windows ocr screenshot",
-    ogTitle: "EiSen — Chụp Màn Hình & Chú Thích Miễn Phí Cho Mac & Windows | Ngoại Tuyến",
-    ogDescription: "Chụp, che thông tin, rồi thả vào đâu cũng được. Miễn phí, mã nguồn mở, và không có gì rời khỏi máy Mac của bạn.",
+    ogTitle: "EiSen — Chụp Màn Hình & OCR Miễn Phí Cho Mac & Windows",
+    ogDescription: "Chụp xuyên nhiều màn hình, che kín thông tin và OCR ngay trên máy. Miễn phí, mã nguồn mở.",
   },
   nav: {
     features: "Tính năng",
@@ -189,7 +189,7 @@ export const vi = {
     issueLink: "Gặp lỗi? Bạn mở issue giúp mình nhé",
   },
   changelog: {
-    metaTitle: "Nhật Ký Thay Đổi EiSen — Có Gì Mới Trong Từng Phiên Bản",
+    metaTitle: "Nhật Ký Thay Đổi EiSen — Ghi Chú Phát Hành",
     metaDescription: "Những thay đổi trong từng phiên bản EiSen cho macOS và Windows, bắt đầu từ bản 1.0.",
     title: "Nhật ký thay đổi",
     subtitle: "Những gì thay đổi trong từng phiên bản. Ghi chú đầy đủ và mã kiểm tra nằm trên GitHub.",
@@ -213,7 +213,7 @@ export const vi = {
   },
   windowsPage: {
     meta: {
-      title: "EiSen Cho Windows — Công Cụ Chụp Màn Hình & OCR Miễn Phí | Windows 10/11",
+      title: "EiSen Cho Windows — Chụp Màn Hình & OCR Ngoại Tuyến",
       description: "Ứng dụng chụp ảnh màn hình Windows, 100% ngoại tuyến. Chú thích bước số, làm mờ thông tin nhạy cảm và nhận diện chữ Windows.Media.Ocr. Viết bằng Rust siêu nhẹ.",
       keywords: "chup man hinh windows 11 mien phi, thay the snipping tool, thay the sharex, ocr chu tren anh windows, ung dung chup man hinh nhe cho win, phan mem chup anh man hinh offline",
     },

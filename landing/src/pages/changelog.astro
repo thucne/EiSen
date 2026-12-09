@@ -8,7 +8,16 @@ import { en } from '../i18n/en';
   locale="en"
   title={en.changelog.metaTitle}
   description={en.changelog.metaDescription}
-  canonicalUrl="https://eisen.a302.link/changelog"
+  canonicalUrl="https://eisen.a302.link/changelog/"
+  alternates={{
+    en: 'https://eisen.a302.link/changelog/',
+    vi: 'https://eisen.a302.link/vi/changelog/',
+    xDefault: 'https://eisen.a302.link/changelog/',
+  }}
+  breadcrumbs={[
+    { name: 'Home', url: 'https://eisen.a302.link/' },
+    { name: 'Changelog', url: 'https://eisen.a302.link/changelog/' },
+  ]}
 >
   <Changelog locale="en" />
 </Layout>

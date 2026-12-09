@@ -13,7 +13,15 @@ const windowsDirectDownloadSize = formatArtifactSize(releaseMetadata.windowsDire
 
 const title = 'Free CleanShot X Alternative for Mac & Windows | EiSen';
 const description = 'Looking for a free, open-source CleanShot X alternative for Mac or Windows? EiSen gives you screen capture, step markers, blur, and on-device OCR with no subscription.';
-const canonicalUrl = 'https://eisen.a302.link/cleanshot-alternative';
+const canonicalUrl = 'https://eisen.a302.link/cleanshot-alternative/';
+const alternates = {
+  en: 'https://eisen.a302.link/cleanshot-alternative/',
+  xDefault: 'https://eisen.a302.link/cleanshot-alternative/',
+};
+const breadcrumbs = [
+  { name: 'Home', url: 'https://eisen.a302.link/' },
+  { name: 'CleanShot X Alternative', url: 'https://eisen.a302.link/cleanshot-alternative/' },
+];
 
 const comparisonRows = [
   { feature: 'Price', eisen: 'Free (MIT open source)', cleanshot: '$35 once with 1 year of updates ($19/year to renew), or Pro from $10/month' },
@@ -52,6 +60,9 @@ const faqs = [
   title={title}
   description={description}
   canonicalUrl={canonicalUrl}
+  alternates={alternates}
+  faqs={faqs}
+  breadcrumbs={breadcrumbs}
 >
   <div class="relative pt-12 pb-20 sm:pt-16 sm:pb-28 overflow-hidden">
     <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">

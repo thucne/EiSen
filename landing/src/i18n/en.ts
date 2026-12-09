@@ -6,11 +6,11 @@ const windowsDirectVersion = releaseMetadata.windowsDirect.version;
 
 export const en = {
   meta: {
-    title: "EiSen — Free Screen Capture & Annotation App for Mac & Windows | Offline & Open Source",
-    description: "Free, open-source multi-monitor screen capture for Mac and Windows: drag across displays, annotate, redact secrets, and copy text with on-device OCR. No account, no telemetry. Windows 10/11 is available through the Microsoft Store.",
+    title: "EiSen — Free Screen Capture & OCR for Mac & Windows",
+    description: "Free, open-source multi-monitor screenshot tool for Mac & Windows: crop across displays, redact secrets, and copy text with offline OCR. No telemetry.",
     keywords: "free screen capture app, free screenshot tool mac windows, cleanshot x free alternative, sharex lightweight alternative, snipping tool alternative, offline ocr screenshot, windows media ocr, apple vision ocr, free annotation tool",
-    ogTitle: "EiSen — Free Screen Capture & Annotation for Mac & Windows | Offline",
-    ogDescription: "Capture, redact, and drop it anywhere. Free, open source, and nothing leaves your Mac.",
+    ogTitle: "EiSen — Free Screen Capture & OCR for Mac & Windows",
+    ogDescription: "Multi-monitor capture, custom redaction, and on-device OCR. Free, open source, zero telemetry.",
   },
   nav: {
     features: "Features",
@@ -189,7 +189,7 @@ export const en = {
     issueLink: "Found one? Please open an issue",
   },
   changelog: {
-    metaTitle: "EiSen Changelog — What's New in Each Release",
+    metaTitle: "EiSen Changelog — Release Notes for Mac & Windows",
     metaDescription: "What changed in each EiSen release for macOS and Windows, starting with the 1.0 release.",
     title: "Changelog",
     subtitle: "What changed in each release. Full notes and checksums are on GitHub.",
@@ -213,7 +213,7 @@ export const en = {
   },
   windowsPage: {
     meta: {
-      title: "EiSen for Windows — Free Screenshot & OCR Tool | Windows 10/11",
+      title: "EiSen for Windows — Free Screenshot & Offline OCR App",
       description: "Fast, 100% offline Windows screen capture tool. High-DPI crop, step markers, blur, and offline Windows.Media.Ocr text recognition. Zero bloat, lightweight Rust core.",
       keywords: "windows screenshot tool free, snipping tool alternative, sharex alternative lightweight, windows ocr screenshot, free windows annotation tool, lightshot alternative",
     },

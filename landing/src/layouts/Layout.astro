@@ -1,5 +1,5 @@
 ---
-import SeoHead from '../components/SeoHead.astro';
+import SeoHead, { type AlternateLinks, type BreadcrumbItem, type FaqEntry } from '../components/SeoHead.astro';
 import Navbar from '../components/Navbar.astro';
 import Footer from '../components/Footer.astro';
 import type { Locale } from '../i18n/utils';
@@ -10,9 +10,22 @@ interface Props {
   title?: string;
   description?: string;
   canonicalUrl?: string;
+  alternates?: AlternateLinks;
+  faqs?: readonly FaqEntry[];
+  breadcrumbs?: readonly BreadcrumbItem[];
+  includeWebSite?: boolean;
 }
 
-const { locale, title, description, canonicalUrl } = Astro.props;
+const {
+  locale,
+  title,
+  description,
+  canonicalUrl,
+  alternates,
+  faqs,
+  breadcrumbs,
+  includeWebSite,
+} = Astro.props;
 ---
 
 <!doctype html>
@@ -24,7 +37,16 @@ const { locale, title, description, canonicalUrl } = Astro.props;
     <link rel="alternate icon" type="image/png" href="/favicon.png?v=2" />
     <link rel="apple-touch-icon" href="/favicon.png?v=2" />
     <meta name="theme-color" content="#0f1015" />
-    <SeoHead locale={locale} title={title} description={description} canonicalUrl={canonicalUrl} />
+    <SeoHead
+      locale={locale}
+      title={title}
+      description={description}
+      canonicalUrl={canonicalUrl}
+      alternates={alternates}
+      faqs={faqs}
+      breadcrumbs={breadcrumbs}
+      includeWebSite={includeWebSite}
+    />
     <!-- Set before first paint so phones never flash a DMG button they can't use. -->
     <script is:inline>
       (() => {

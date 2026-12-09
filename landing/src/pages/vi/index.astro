@@ -7,9 +7,20 @@ import SetupGuide from '../../components/SetupGuide.astro';
 import Comparison from '../../components/Comparison.astro';
 import Faq from '../../components/Faq.astro';
 import DownloadCta from '../../components/DownloadCta.astro';
+import { vi } from '../../i18n/vi';
 ---
 
-<Layout locale="vi">
+<Layout
+  locale="vi"
+  canonicalUrl="https://eisen.a302.link/vi/"
+  alternates={{
+    en: 'https://eisen.a302.link/',
+    vi: 'https://eisen.a302.link/vi/',
+    xDefault: 'https://eisen.a302.link/',
+  }}
+  faqs={vi.faq.items}
+  includeWebSite={true}
+>
   <Hero locale="vi" />
   <Proof locale="vi" />
   <Features locale="vi" />

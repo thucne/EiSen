@@ -10,7 +10,16 @@ import { vi } from '../../i18n/vi';
 const t = vi.windowsPage;
 const title = t.meta.title;
 const description = t.meta.description;
-const canonicalUrl = 'https://eisen.a302.link/vi/windows';
+const canonicalUrl = 'https://eisen.a302.link/vi/windows/';
+const alternates = {
+  en: 'https://eisen.a302.link/windows/',
+  vi: 'https://eisen.a302.link/vi/windows/',
+  xDefault: 'https://eisen.a302.link/windows/',
+};
+const breadcrumbs = [
+  { name: 'Trang chủ', url: 'https://eisen.a302.link/vi/' },
+  { name: 'EiSen cho Windows', url: 'https://eisen.a302.link/vi/windows/' },
+];
 
 const comparisonRows = [
   { feature: 'Giá', eisen: 'Miễn phí', snipping: 'Có sẵn trong Windows', sharex: 'Miễn phí' },
@@ -49,6 +58,9 @@ const faqs = [
   title={title}
   description={description}
   canonicalUrl={canonicalUrl}
+  alternates={alternates}
+  faqs={faqs}
+  breadcrumbs={breadcrumbs}
 >
   <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
     <MacFirstNote locale="vi" />

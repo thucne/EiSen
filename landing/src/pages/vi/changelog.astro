@@ -8,7 +8,16 @@ import { vi } from '../../i18n/vi';
   locale="vi"
   title={vi.changelog.metaTitle}
   description={vi.changelog.metaDescription}
-  canonicalUrl="https://eisen.a302.link/vi/changelog"
+  canonicalUrl="https://eisen.a302.link/vi/changelog/"
+  alternates={{
+    en: 'https://eisen.a302.link/changelog/',
+    vi: 'https://eisen.a302.link/vi/changelog/',
+    xDefault: 'https://eisen.a302.link/changelog/',
+  }}
+  breadcrumbs={[
+    { name: 'Trang chủ', url: 'https://eisen.a302.link/vi/' },
+    { name: 'Nhật ký thay đổi', url: 'https://eisen.a302.link/vi/changelog/' },
+  ]}
 >
   <Changelog locale="vi" />
 </Layout>

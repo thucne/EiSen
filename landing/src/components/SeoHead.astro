@@ -2,23 +2,64 @@
 import type { Locale } from '../i18n/utils';
 import { formatArtifactSize, formatByteCount, getDictionary, releaseMetadata } from '../i18n/utils';
 
+export interface AlternateLinks {
+  en?: string;
+  vi?: string;
+  xDefault?: string;
+}
+
+export interface FaqEntry {
+  q: string;
+  a: string;
+}
+
+export interface BreadcrumbItem {
+  name: string;
+  url: string;
+}
+
 interface Props {
   locale: Locale;
   title?: string;
   description?: string;
   canonicalUrl?: string;
+  alternates?: AlternateLinks;
+  faqs?: readonly FaqEntry[];
+  breadcrumbs?: readonly BreadcrumbItem[];
+  includeWebSite?: boolean;
 }
 
-const { locale, title, description, canonicalUrl } = Astro.props;
+const {
+  locale,
+  title,
+  description,
+  canonicalUrl,
+  alternates,
+  faqs,
+  breadcrumbs,
+  includeWebSite = false,
+} = Astro.props;
 const t = getDictionary(locale);
 
 const siteUrl = 'https://eisen.a302.link';
+
+function normalizeUrl(url: string): string {
+  return url.endsWith('/') ? url : `${url}/`;
+}
+
 const pageTitle = title ?? t.meta.title;
 const pageDescription = description ?? t.meta.description;
-const currentUrl = canonicalUrl ?? (locale === 'vi' ? `${siteUrl}/vi/` : `${siteUrl}/`);
-const enUrl = `${siteUrl}/`;
-const viUrl = `${siteUrl}/vi/`;
-const ogImageUrl = `${siteUrl}/brand/eisen-mark-reversed-1024.png`;
+const currentUrl = normalizeUrl(canonicalUrl ?? (locale === 'vi' ? `${siteUrl}/vi/` : `${siteUrl}/`));
+const resolvedAlternates: AlternateLinks = alternates ?? {
+  en: `${siteUrl}/`,
+  vi: `${siteUrl}/vi/`,
+  xDefault: `${siteUrl}/`,
+};
+const enUrl = resolvedAlternates.en ? normalizeUrl(resolvedAlternates.en) : undefined;
+const viUrl = resolvedAlternates.vi ? normalizeUrl(resolvedAlternates.vi) : undefined;
+const xDefaultUrl = normalizeUrl(resolvedAlternates.xDefault ?? enUrl ?? currentUrl);
+
+const ogImageUrl = locale === 'vi' ? `${siteUrl}/og-vi.png?v=1` : `${siteUrl}/og-en.png?v=1`;
 const downloadUrl = `${siteUrl}/download`;
 
 const softwareSchema = {
@@ -38,18 +79,21 @@ const softwareSchema = {
     availability: 'https://schema.org/InStock',
     description: '100% Free and Open-Source macOS & Windows screenshot & annotation utility',
   },
-  description: t.meta.description,
+  description: pageDescription,
   softwareVersion: releaseMetadata.mac.version,
   fileSize: `macOS v${releaseMetadata.mac.version} Apple Silicon DMG: ${formatByteCount(releaseMetadata.mac.sizeBytes)} bytes (${formatArtifactSize(releaseMetadata.mac.sizeBytes, 'en')}). Windows v${releaseMetadata.windowsDirect.version} NSIS installer: ${formatByteCount(releaseMetadata.windowsDirect.sizeBytes)} bytes (${formatArtifactSize(releaseMetadata.windowsDirect.sizeBytes, 'en')}). Microsoft Store package size varies.`,
   url: siteUrl,
   downloadUrl: downloadUrl,
-  sameAs: ['https://github.com/thucne/EiSen'],
+  releaseNotes: `${siteUrl}/changelog/`,
+  license: 'https://opensource.org/licenses/MIT',
+  softwareHelp: 'https://github.com/thucne/EiSen/issues',
+  sameAs: ['https://github.com/thucne/EiSen', 'https://apps.microsoft.com/detail/9NRLQNXFVBF8'],
   author: {
     '@type': 'Person',
     name: 'Tran Trong Thuc',
     url: 'https://github.com/thucne',
   },
-  screenshot: `${siteUrl}/brand/eisen-mark-1024.png`,
+  screenshot: ogImageUrl,
   featureList: [
     '100% Free Screen Capture Tool for Mac & Windows',
     'Free Alternative to CleanShot X, Shottr, Snipping Tool & ShareX',
@@ -64,18 +108,45 @@ const softwareSchema = {
   ],
 };
 
-const faqSchema = {
-  '@context': 'https://schema.org',
-  '@type': 'FAQPage',
-  mainEntity: t.faq.items.map((item) => ({
-    '@type': 'Question',
-    name: item.q,
-    acceptedAnswer: {
-      '@type': 'Answer',
-      text: item.a,
-    },
-  })),
-};
+const websiteSchema = includeWebSite
+  ? {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: 'EiSen',
+      url: `${siteUrl}/`,
+      inLanguage: ['en', 'vi'],
+    }
+  : null;
+
+const faqSchema =
+  faqs && faqs.length > 0
+    ? {
+        '@context': 'https://schema.org',
+        '@type': 'FAQPage',
+        mainEntity: faqs.map((item) => ({
+          '@type': 'Question',
+          name: item.q,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: item.a,
+          },
+        })),
+      }
+    : null;
+
+const breadcrumbSchema =
+  breadcrumbs && breadcrumbs.length > 0
+    ? {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: breadcrumbs.map((crumb, index) => ({
+          '@type': 'ListItem',
+          position: index + 1,
+          name: crumb.name,
+          item: normalizeUrl(crumb.url),
+        })),
+      }
+    : null;
 ---
 
 <!-- Basic Meta Tags -->
@@ -87,9 +158,9 @@ const faqSchema = {
 
 <!-- Canonical and Alternate Languages (hreflang) -->
 <link rel="canonical" href={currentUrl} />
-<link rel="alternate" hreflang="en" href={enUrl} />
-<link rel="alternate" hreflang="vi" href={viUrl} />
-<link rel="alternate" hreflang="x-default" href={enUrl} />
+{enUrl && <link rel="alternate" hreflang="en" href={enUrl} />}
+{viUrl && <link rel="alternate" hreflang="vi" href={viUrl} />}
+<link rel="alternate" hreflang="x-default" href={xDefaultUrl} />
 
 <!-- Open Graph / Facebook -->
 <meta property="og:type" content="website" />
@@ -97,10 +168,13 @@ const faqSchema = {
 <meta property="og:title" content={pageTitle} />
 <meta property="og:description" content={pageDescription} />
 <meta property="og:image" content={ogImageUrl} />
+<meta property="og:image:type" content="image/png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
 <meta property="og:image:alt" content="EiSen — Screen Capture & Annotation for macOS & Windows" />
 <meta property="og:site_name" content="EiSen" />
 <meta property="og:locale" content={locale === 'vi' ? 'vi_VN' : 'en_US'} />
-<meta property="og:locale:alternate" content={locale === 'vi' ? 'en_US' : 'vi_VN'} />
+{enUrl && viUrl && <meta property="og:locale:alternate" content={locale === 'vi' ? 'en_US' : 'vi_VN'} />}
 
 <!-- Twitter Card -->
 <meta name="twitter:card" content="summary_large_image" />
@@ -108,7 +182,10 @@ const faqSchema = {
 <meta name="twitter:title" content={pageTitle} />
 <meta name="twitter:description" content={pageDescription} />
 <meta name="twitter:image" content={ogImageUrl} />
+<meta name="twitter:image:alt" content="EiSen — Screen Capture & Annotation for macOS & Windows" />
 
 <!-- Structured Data (JSON-LD) -->
 <script type="application/ld+json" set:html={JSON.stringify(softwareSchema)} />
-<script type="application/ld+json" set:html={JSON.stringify(faqSchema)} />
+{websiteSchema && <script type="application/ld+json" set:html={JSON.stringify(websiteSchema)} />}
+{faqSchema && <script type="application/ld+json" set:html={JSON.stringify(faqSchema)} />}
+{breadcrumbSchema && <script type="application/ld+json" set:html={JSON.stringify(breadcrumbSchema)} />}

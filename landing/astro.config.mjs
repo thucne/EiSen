@@ -7,6 +7,7 @@ export default defineConfig({
   integrations: [
     tailwind(),
     sitemap({
+      filter: (page) => !page.endsWith('/story/'),
       i18n: {
         defaultLocale: 'en',
         locales: {
