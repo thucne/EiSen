@@ -12,10 +12,25 @@ export interface ChangelogEntry {
 export const changelog: ChangelogEntry[] = [
   {
     version: releaseMetadata.mac.version,
-    date: '2026-12-08',
+    date: '2026-12-09',
     platform: releaseMetadata.windowsStore.version === releaseMetadata.mac.version
       ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version} & direct .exe)`
       : `macOS, Windows (direct .exe v${releaseMetadata.windowsDirect.version}; Microsoft Store v${releaseMetadata.windowsStore.version})`,
+    en: [
+      'Fixed repeat floating-preview drag on macOS by synthesizing the missing mouse-up reset after a cancelled native file drag so subsequent drags start smoothly instead of opening the editor.',
+      'Ignored Cmd + Q globally on macOS (while keeping Close Window on Cmd + W and Quit in the menu bar tray) to prevent accidental termination while capturing, dragging, or editing.',
+      'Fixed transparent and offset window rendering on Windows by using solid dark surfaces on the decorated hub and editor windows, unifying main window creation, and setting editor position before size.',
+    ],
+    vi: [
+      'Sửa lỗi kéo ảnh xem trước lần thứ hai trên macOS bị mở nhầm trình sửa bằng cách gửi lại sự kiện nhả chuột cho WebKit sau khi hủy thao tác kéo thả.',
+      'Vô hiệu hóa phím tắt Cmd + Q trên macOS (vẫn giữ đóng cửa sổ với Cmd + W và thoát ứng dụng qua menu Tray) để tránh tắt nhầm EiSen khi đang chụp, kéo ảnh hoặc chỉnh sửa.',
+      'Khắc phục triệt để lỗi cửa sổ trong suốt và lệch bố cục trên Windows bằng nền tối đặc cho cửa sổ chính và trình chỉnh sửa, thống nhất khởi tạo cửa sổ chính và đặt vị trí trước kích thước cho editor.',
+    ],
+  },
+  {
+    version: '1.1.4',
+    date: '2026-12-08',
+    platform: 'macOS, Windows (Microsoft Store v1.1.4 & direct .exe)',
     en: [
       'Framed the floating capture preview card with uniform 6 px padding, concentric rounded corners, a crisp 1 px image hairline, and a soft outer shadow so light and dark captures stay balanced.',
       'Improved Windows compatibility: forced dark Mica + dark backdrop fallback for Windows 10/11 Light mode legibility, fixed File Explorer "Show in folder" for canonicalized paths, added monitor fallback for feedback toasts, and showed Ctrl shortcut labels on Windows.',
