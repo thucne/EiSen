@@ -1,9 +1,42 @@
 use crate::core::capture::ScreenProvider;
+use crate::domain::display::DisplayDescriptor;
 #[cfg(any(target_os = "windows", test))]
-use crate::core::capture::DisplayGeometry;
-use std::path::Path;
+use crate::domain::display::DisplayGeometry;
+#[cfg(any(target_os = "windows", test))]
+use crate::domain::region::LogicalRect;
+use std::path::{Path, PathBuf};
 
 pub struct WindowsAdapter;
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_monitor_to_descriptor(
+    id: String,
+    index: usize,
+    geometry: DisplayGeometry,
+    is_primary: bool,
+) -> DisplayDescriptor {
+    let scale = if geometry.scale.is_finite() && geometry.scale > 0.0 {
+        geometry.scale
+    } else {
+        1.0
+    };
+    DisplayDescriptor {
+        id,
+        index,
+        virtual_rect: LogicalRect {
+            left: geometry.x as f64,
+            top: geometry.y as f64,
+            width: geometry.width as f64,
+            height: geometry.height as f64,
+        },
+        pixel_width: geometry.width,
+        pixel_height: geometry.height,
+        scale,
+        css_per_virtual: 1.0 / scale,
+        pixels_per_virtual: 1.0,
+        is_primary,
+    }
+}
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
@@ -43,26 +76,28 @@ pub(crate) fn monitor_index_containing(
 }
 
 #[cfg(target_os = "windows")]
+fn read_monitor_geometry(monitor: &xcap::Monitor) -> Result<DisplayGeometry, String> {
+    Ok(DisplayGeometry {
+        x: monitor.x().map_err(|e| format!("failed to read monitor x: {e}"))?,
+        y: monitor.y().map_err(|e| format!("failed to read monitor y: {e}"))?,
+        width: monitor
+            .width()
+            .map_err(|e| format!("failed to read monitor width: {e}"))?,
+        height: monitor
+            .height()
+            .map_err(|e| format!("failed to read monitor height: {e}"))?,
+        scale: monitor
+            .scale_factor()
+            .map_err(|e| format!("failed to read monitor scale: {e}"))? as f64,
+    })
+}
+
+#[cfg(target_os = "windows")]
 fn resolve_active_screen() -> Result<ActiveScreen, String> {
     let monitors = xcap::Monitor::all().map_err(|e| format!("failed to query monitors: {e}"))?;
     let geometries = monitors
         .iter()
-        .map(|monitor| {
-            Ok(DisplayGeometry {
-                x: monitor.x().map_err(|e| format!("failed to read monitor x: {e}"))?,
-                y: monitor.y().map_err(|e| format!("failed to read monitor y: {e}"))?,
-                width: monitor
-                    .width()
-                    .map_err(|e| format!("failed to read monitor width: {e}"))?,
-                height: monitor
-                    .height()
-                    .map_err(|e| format!("failed to read monitor height: {e}"))?,
-                scale: monitor
-                    .scale_factor()
-                    .map_err(|e| format!("failed to read monitor scale: {e}"))?
-                    as f64,
-            })
-        })
+        .map(read_monitor_geometry)
         .collect::<Result<Vec<_>, String>>()?;
     if geometries.is_empty() {
         return Err("no monitors found".to_string());
@@ -109,10 +144,14 @@ impl ScreenProvider for WindowsAdapter {
             .capture_image()
             .map_err(|e| format!("failed to capture screen: {e}"))?;
 
-        img.save(out)
-            .map_err(|e| format!("failed to save capture image to disk: {e}"))?;
+        crate::core::compositor::write_uncompressed_rgba_png(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            out,
+        )
+        .map_err(|e| format!("failed to save capture image to disk: {e}"))?;
 
-        crate::core::capture::restrict_permissions(out);
         Ok(())
     }
 
@@ -129,6 +168,110 @@ impl ScreenProvider for WindowsAdapter {
             .or_else(|| resolve_and_store().ok().map(|screen| screen.geometry.scale))
             .unwrap_or(1.0)
     }
+
+    fn active_geometry(&self) -> Option<DisplayGeometry> {
+        active_display_geometry()
+    }
+
+    fn select_display(&self, target: DisplayGeometry) -> Option<u32> {
+        let monitors = xcap::Monitor::all().ok()?;
+        let geometries = monitors
+            .iter()
+            .map(read_monitor_geometry)
+            .collect::<Result<Vec<_>, String>>()
+            .ok()?;
+        let index = crate::core::capture::matching_monitor_index(target, &geometries)?;
+        let geometry = geometries[index];
+        *LAST_ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveScreen {
+            capture_index: index as u32,
+            geometry,
+        });
+        Some(index as u32)
+    }
+
+    fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, String> {
+        let monitors = xcap::Monitor::all().map_err(|e| format!("failed to query monitors: {e}"))?;
+        if monitors.is_empty() {
+            return Err("no monitors found".to_string());
+        }
+        let mut descriptors = Vec::with_capacity(monitors.len());
+        for (index, monitor) in monitors.iter().enumerate() {
+            let geometry = read_monitor_geometry(monitor)?;
+            let name = monitor.name().unwrap_or_else(|_| format!("win-{index}"));
+            let is_primary = monitor
+                .is_primary()
+                .unwrap_or(geometry.x == 0 && geometry.y == 0);
+            let id = format!("{name}@{},{}", geometry.x, geometry.y);
+            descriptors.push(windows_monitor_to_descriptor(
+                id,
+                index,
+                geometry,
+                is_primary,
+            ));
+        }
+        Ok(descriptors)
+    }
+
+    fn cursor_virtual_point(&self) -> Option<(f64, f64)> {
+        get_cursor_pos().map(|(x, y)| (x as f64, y as f64))
+    }
+
+    fn capture_displays(&self, displays: &[DisplayDescriptor], outs: &[PathBuf]) -> Result<(), String> {
+        if displays.len() != outs.len() {
+            return Err("display/output path count mismatch".to_string());
+        }
+        if displays.is_empty() {
+            return Err("no monitors to capture".to_string());
+        }
+        let monitors = xcap::Monitor::all().map_err(|e| format!("failed to query monitors: {e}"))?;
+        let geometries = monitors
+            .iter()
+            .map(read_monitor_geometry)
+            .collect::<Result<Vec<_>, String>>()?;
+
+        let mut grabs = Vec::with_capacity(displays.len());
+        for (d, out) in displays.iter().zip(outs.iter()) {
+            let target_geom = d.to_display_geometry();
+            let monitor = crate::core::capture::matching_monitor_index(target_geom, &geometries)
+                .and_then(|idx| monitors.get(idx))
+                .or_else(|| monitors.get(d.index))
+                .ok_or_else(|| format!("capture monitor {} is no longer available", d.id))?;
+            let img = monitor
+                .capture_image()
+                .map_err(|e| format!("failed to capture screen {}: {e}", d.id))?;
+            grabs.push((img, out.as_path()));
+        }
+
+        let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = grabs
+                .iter()
+                .map(|(img, out)| {
+                    let path = *out;
+                    s.spawn(move || {
+                        crate::core::compositor::write_uncompressed_rgba_png(
+                            img.as_raw(),
+                            img.width(),
+                            img.height(),
+                            path,
+                        )
+                        .map_err(|e| format!("failed to save capture image to disk: {e}"))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("PNG write panicked".to_string())))
+                .collect()
+        });
+
+        if let Some(err) = results.into_iter().find_map(Result::err) {
+            for out in outs {
+                let _ = std::fs::remove_file(out);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -139,6 +282,14 @@ impl ScreenProvider for WindowsAdapter {
 
     fn active_display(&self) -> Result<u32, String> {
         Ok(0)
+    }
+
+    fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, String> {
+        Err("WindowsAdapter is only supported on Windows".to_string())
+    }
+
+    fn capture_displays(&self, _displays: &[DisplayDescriptor], _outs: &[PathBuf]) -> Result<(), String> {
+        Err("WindowsAdapter is only supported on Windows".to_string())
     }
 }
 
@@ -248,6 +399,27 @@ mod tests {
             scale: 1.0,
         }];
         assert_eq!(monitor_index_containing((3000, 700), &monitors), None);
+    }
+
+    #[test]
+    fn windows_descriptor_uses_physical_virtual_pixels_and_reciprocal_css_scale() {
+        let desc = windows_monitor_to_descriptor(
+            "DISPLAY2@-1920,0".to_string(),
+            1,
+            DisplayGeometry {
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.5,
+            },
+            false,
+        );
+        assert_eq!(desc.virtual_rect.left, -1920.0);
+        assert_eq!(desc.virtual_rect.width, 1920.0);
+        assert!((desc.css_per_virtual - (1.0 / 1.5)).abs() < 1e-6);
+        assert_eq!(desc.pixels_per_virtual, 1.0);
+        assert_eq!(desc.to_display_geometry().x, -1920);
     }
 
     #[test]

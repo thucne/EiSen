@@ -282,3 +282,61 @@ describe("permission banner", () => {
     });
   });
 });
+
+describe("update banner and tray check", () => {
+  it("shows available update banner when supported and installs or dismisses", async () => {
+    h.invoke.mockImplementation((cmd: string) => {
+      if (configOk(cmd)) {
+        return Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" });
+      }
+      if (cmd === "cmd_updater_status") {
+        return Promise.resolve({
+          supported: true,
+          state: "available",
+          update: { version: "1.2.1", notes: "New features" },
+          error: null,
+          progress: null,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(HubPage);
+    expect(await screen.findByText("EiSen v1.2.1 is ready")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("button", { name: en.updates.installNow }));
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_install_update"));
+
+    await fireEvent.click(screen.getByRole("button", { name: en.updates.later }));
+    expect(screen.queryByText("EiSen v1.2.1 is ready")).not.toBeInTheDocument();
+  });
+
+  it("hides update banner when unsupported and responds to tray check-updates", async () => {
+    h.invoke.mockImplementation((cmd: string) => {
+      if (configOk(cmd)) {
+        return Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" });
+      }
+      if (cmd === "cmd_updater_status") {
+        return Promise.resolve({
+          supported: false,
+          state: "available",
+          update: { version: "1.2.1", notes: null },
+          error: null,
+          progress: null,
+        });
+      }
+      if (cmd === "cmd_check_for_update") {
+        return Promise.resolve({ supported: true, state: "up_to_date", update: null, error: null, progress: null });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    render(HubPage);
+    await tick();
+    expect(screen.queryByText("EiSen v1.2.1 is ready")).not.toBeInTheDocument();
+
+    h.listeners.get("check-updates")?.({ payload: null });
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_check_for_update"));
+    expect(await screen.findByText(en.updates.upToDate)).toBeInTheDocument();
+  });
+});

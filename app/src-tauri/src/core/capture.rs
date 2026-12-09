@@ -1,19 +1,12 @@
+use crate::core::compositor::{self, CapturedDisplay};
+pub use crate::domain::display::{DisplayDescriptor, DisplayGeometry, VirtualDesktop};
 use crate::domain::region::{LogicalRect, PixelRect};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DisplayGeometry {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub scale: f64,
-}
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn matching_monitor_index(
@@ -28,7 +21,6 @@ pub(crate) fn matching_monitor_index(
     })
 }
 
-#[cfg(target_os = "windows")]
 pub(crate) fn display_geometry_from_tauri(monitor: &tauri::Monitor) -> DisplayGeometry {
     let position = monitor.position();
     let size = monitor.size();
@@ -59,20 +51,52 @@ pub trait ScreenProvider: Send + Sync {
     fn select_display(&self, _target: DisplayGeometry) -> Option<u32> {
         None
     }
-}
-
-fn crop_png(src: &Path, rect: &PixelRect, out: &Path) -> Result<(), String> {
-    let mut img = image::open(src).map_err(|e| e.to_string())?;
-    let (w, h) = (img.width(), img.height());
-    let left = rect.left.min(w.saturating_sub(1));
-    let top = rect.top.min(h.saturating_sub(1));
-    let width = rect.width.min(w - left).max(1);
-    let height = rect.height.min(h - top).max(1);
-    img.crop(left, top, width, height)
-        .save(out)
-        .map_err(|e| e.to_string())?;
-    restrict_permissions(out);
-    Ok(())
+    /// Enumerate all attached displays in virtual desktop coordinates.
+    /// Returning an empty list falls back to legacy single-display capture
+    /// (used by minimal test stubs).
+    fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, String> {
+        let active = self.active_display()?;
+        let scale = self.active_scale();
+        if let Some(geom) = self.active_geometry() {
+            Ok(vec![DisplayDescriptor {
+                id: active.to_string(),
+                index: active as usize,
+                virtual_rect: LogicalRect {
+                    left: geom.x as f64 / scale.max(1e-6),
+                    top: geom.y as f64 / scale.max(1e-6),
+                    width: geom.width as f64 / scale.max(1e-6),
+                    height: geom.height as f64 / scale.max(1e-6),
+                },
+                pixel_width: geom.width,
+                pixel_height: geom.height,
+                scale,
+                css_per_virtual: 1.0,
+                pixels_per_virtual: scale,
+                is_primary: true,
+            }])
+        } else {
+            Ok(Vec::new())
+        }
+    }
+    /// Global cursor position in virtual desktop coordinates.
+    fn cursor_virtual_point(&self) -> Option<(f64, f64)> {
+        None
+    }
+    /// Capture all enumerated displays concurrently to the corresponding `outs`.
+    fn capture_displays(
+        &self,
+        displays: &[DisplayDescriptor],
+        outs: &[PathBuf],
+    ) -> Result<(), String> {
+        if displays.len() != outs.len() {
+            return Err("display/output path count mismatch".to_string());
+        }
+        for (d, out) in displays.iter().zip(outs.iter()) {
+            let disp = d.id.parse::<u32>().unwrap_or(d.index as u32);
+            self.capture_display(disp, out)?;
+        }
+        Ok(())
+    }
 }
 
 /// Restrict a freshly-written capture file to owner-only access
@@ -120,11 +144,21 @@ pub struct CaptureSession {
 
 /// The latest committed selection. Kept in memory only, so it never outlives
 /// the app and a region of the screen is never written to disk.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LastRegion {
     pub rect: LogicalRect,
-    pub display: DisplayGeometry,
+    pub displays: Vec<DisplayGeometry>,
 }
+
+#[derive(Debug, Clone)]
+pub struct LiveCaptureSession {
+    pub session_id: String,
+    pub captures: Vec<CapturedDisplay>,
+    pub cursor_display_index: usize,
+    pub single_display_stub: bool,
+}
+
+static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct PreviewState {
@@ -177,12 +211,16 @@ pub struct CaptureOrchestrator {
     entering: AtomicBool,
     last: Mutex<Option<(PathBuf, LogicalRect, f64)>>,
     screen: Mutex<Option<PixelRect>>,
+    live_session: Mutex<Option<LiveCaptureSession>>,
     /// Copy of the image the editor is showing. `start` and `cancel` delete
     /// `last` only, so a new capture cannot remove or replace an open edit.
     editor_pin: Mutex<Option<(PathBuf, LogicalRect, f64)>>,
     /// Editor window was visible and has been hidden for an in-flight capture.
     editor_suspended: AtomicBool,
     last_region: Mutex<Option<LastRegion>>,
+    target_display: Mutex<Option<DisplayGeometry>>,
+    mounted_overlays: Mutex<HashSet<String>>,
+    mount_cv: Condvar,
     /// Copy of the latest result for the floating thumbnail. The capture it
     /// came from is deleted by the next `start`, and a drop target may still
     /// be reading this one.
@@ -198,9 +236,13 @@ impl CaptureOrchestrator {
             entering: AtomicBool::new(false),
             last: Mutex::new(None),
             screen: Mutex::new(None),
+            live_session: Mutex::new(None),
             editor_pin: Mutex::new(None),
             editor_suspended: AtomicBool::new(false),
             last_region: Mutex::new(None),
+            target_display: Mutex::new(None),
+            mounted_overlays: Mutex::new(HashSet::new()),
+            mount_cv: Condvar::new(),
             preview: Arc::new(Mutex::new(PreviewState::default())),
         }
     }
@@ -225,6 +267,10 @@ impl CaptureOrchestrator {
         self.screen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn lock_live(&self) -> std::sync::MutexGuard<'_, Option<LiveCaptureSession>> {
+        self.live_session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn lock_pin(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, LogicalRect, f64)>> {
         self.editor_pin.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -234,14 +280,69 @@ impl CaptureOrchestrator {
     }
 
     pub fn active_scale(&self) -> f64 {
+        if let Some(live) = self.lock_live().as_ref() {
+            if let Some(cap) = live.captures.get(live.cursor_display_index) {
+                return cap.descriptor.scale;
+            }
+        }
         self.provider.active_scale()
     }
 
     pub fn last_region(&self) -> Option<LastRegion> {
-        *self.last_region.lock().unwrap_or_else(|e| e.into_inner())
+        self.last_region
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn target_display(&self) -> Option<DisplayGeometry> {
+        *self
+            .target_display
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn mark_overlay_mounted(&self, label: &str) {
+        let mut mounted = self
+            .mounted_overlays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        mounted.insert(label.to_string());
+        self.mount_cv.notify_all();
+    }
+
+    pub fn wait_for_overlays_mounted(&self, labels: &[String], timeout: Duration) {
+        if labels.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut mounted = self
+            .mounted_overlays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        while !labels.iter().all(|l| mounted.contains(l)) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, wait_res) = self
+                .mount_cv
+                .wait_timeout(mounted, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            mounted = guard;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+    }
+
+    pub fn live_session(&self) -> Option<LiveCaptureSession> {
+        self.lock_live().clone()
     }
 
     pub fn active_geometry(&self) -> Option<DisplayGeometry> {
+        if let Some(target) = self.target_display() {
+            return Some(target);
+        }
         self.provider.active_geometry()
     }
 
@@ -332,8 +433,17 @@ impl CaptureOrchestrator {
         self.start_on(None)
     }
 
-    /// Capture `target` when that display is still attached, otherwise the
-    /// display under the cursor.
+    fn cleanup_live_session_files(&self) {
+        if let Some(live) = self.lock_live().take() {
+            for cap in live.captures {
+                let _ = std::fs::remove_file(&cap.image_path);
+            }
+        }
+    }
+
+    /// Capture all attached displays (or the single active display for minimal
+    /// test stubs). When `target` is `Some`, it biases the default cursor
+    /// display if that display is still attached.
     pub fn start_on(&self, target: Option<DisplayGeometry>) -> Result<CaptureHandle, CaptureError> {
         if self.busy.swap(true, Ordering::SeqCst) {
             return Err(CaptureError::Busy);
@@ -342,6 +452,92 @@ impl CaptureOrchestrator {
         if let Some((path, _, _)) = old {
             let _ = std::fs::remove_file(&path);
         }
+        self.cleanup_live_session_files();
+
+        if let Some(target) = target {
+            let _ = self.provider.select_display(target);
+        }
+
+        let displays = match self.provider.list_displays() {
+            Ok(d) => d,
+            Err(e) => {
+                self.busy.store(false, Ordering::SeqCst);
+                return Err(CaptureError::Io(e));
+            }
+        };
+
+        if !displays.is_empty() {
+            let paths: Vec<PathBuf> = (0..displays.len())
+                .map(|i| temp_capture_path(&format!("full-{i}")))
+                .collect();
+            if let Err(e) = self.provider.capture_displays(&displays, &paths) {
+                for p in &paths {
+                    let _ = std::fs::remove_file(p);
+                }
+                self.busy.store(false, Ordering::SeqCst);
+                return Err(CaptureError::Io(e));
+            }
+
+            let cursor_display_index = if let Some(t) = target {
+                displays
+                    .iter()
+                    .position(|d| d.to_display_geometry() == t)
+                    .unwrap_or(0)
+            } else if let Some((cx, cy)) = self.provider.cursor_virtual_point() {
+                VirtualDesktop::new(displays.clone())
+                    .display_containing_point(cx, cy)
+                    .map(|d| d.index)
+                    .unwrap_or(0)
+            } else if let Some(geom) = self.provider.active_geometry() {
+                displays
+                    .iter()
+                    .position(|d| d.to_display_geometry() == geom)
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+            .min(displays.len().saturating_sub(1));
+
+            let captures: Vec<CapturedDisplay> = displays
+                .into_iter()
+                .zip(paths)
+                .map(|(descriptor, image_path)| CapturedDisplay {
+                    descriptor,
+                    image_path,
+                })
+                .collect();
+
+            let primary_cap = &captures[cursor_display_index];
+            let primary_scale = primary_cap.descriptor.scale;
+            *self.target_display.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(primary_cap.descriptor.to_display_geometry());
+            *self.lock_screen() = Some(PixelRect {
+                left: 0,
+                top: 0,
+                width: primary_cap.descriptor.pixel_width,
+                height: primary_cap.descriptor.pixel_height,
+            });
+            *self.lock_last() = Some((
+                primary_cap.image_path.clone(),
+                LogicalRect {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                primary_scale,
+            ));
+            let session_id = format!("cap-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
+            *self.lock_live() = Some(LiveCaptureSession {
+                session_id,
+                captures,
+                cursor_display_index,
+                single_display_stub: false,
+            });
+            return Ok(CaptureHandle);
+        }
+
+        // Single-display fallback path for minimal test stubs (`StubProvider`).
         let path = temp_capture_path("full");
         let selected = target.and_then(|target| self.provider.select_display(target));
         let display = match selected.map_or_else(|| self.provider.active_display(), Ok) {
@@ -354,21 +550,37 @@ impl CaptureOrchestrator {
         match self.provider.capture_display(display, &path) {
             Ok(()) => {
                 let png_header_started = Instant::now();
-                let size = png_dimensions(&path).map(|(w, h)| PixelRect {
-                    left: 0,
-                    top: 0,
-                    width: w,
-                    height: h,
-                });
+                let (w, h) = png_dimensions(&path).unwrap_or((1, 1));
                 if cfg!(debug_assertions) {
                     eprintln!(
                         "[eisen:timing] png header: {}ms",
                         png_header_started.elapsed().as_millis()
                     );
                 }
-                *self.lock_screen() = size;
+                let descriptor = DisplayDescriptor {
+                    id: display.to_string(),
+                    index: 0,
+                    virtual_rect: LogicalRect {
+                        left: 0.0,
+                        top: 0.0,
+                        width: w as f64,
+                        height: h as f64,
+                    },
+                    pixel_width: w,
+                    pixel_height: h,
+                    scale: 1.0,
+                    css_per_virtual: 1.0,
+                    pixels_per_virtual: 1.0,
+                    is_primary: true,
+                };
+                *self.lock_screen() = Some(PixelRect {
+                    left: 0,
+                    top: 0,
+                    width: w,
+                    height: h,
+                });
                 *self.lock_last() = Some((
-                    path,
+                    path.clone(),
                     LogicalRect {
                         left: 0.0,
                         top: 0.0,
@@ -377,6 +589,16 @@ impl CaptureOrchestrator {
                     },
                     1.0,
                 ));
+                let session_id = format!("cap-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
+                *self.lock_live() = Some(LiveCaptureSession {
+                    session_id,
+                    captures: vec![CapturedDisplay {
+                        descriptor,
+                        image_path: path,
+                    }],
+                    cursor_display_index: 0,
+                    single_display_stub: true,
+                });
                 Ok(CaptureHandle)
             }
             Err(e) => {
@@ -388,6 +610,15 @@ impl CaptureOrchestrator {
     }
 
     pub fn finish(&self, rect: LogicalRect) -> Result<CaptureSession, CaptureError> {
+        self.finish_anchored(rect, None, None)
+    }
+
+    pub fn finish_anchored(
+        &self,
+        rect: LogicalRect,
+        anchor_display_id: Option<&str>,
+        expected_session_id: Option<&str>,
+    ) -> Result<CaptureSession, CaptureError> {
         // Claim single-flight crop ownership without clearing `busy`. Losers
         // (and callers with no live session) get CapturedAlready; overlay
         // retry after crop Io can CAS again because we release `finishing`
@@ -403,46 +634,89 @@ impl CaptureOrchestrator {
             self.finishing.store(false, Ordering::SeqCst);
             return Err(CaptureError::CapturedAlready);
         }
-        let Some((full_path, _, scale)) = self.lock_last().clone() else {
+        let Some(live) = self.lock_live().clone() else {
             self.finishing.store(false, Ordering::SeqCst);
             self.busy.store(false, Ordering::SeqCst);
             return Err(CaptureError::CapturedAlready);
         };
-
-        let mut rect = rect;
-        // Clamp to the captured display's bounds so a selection dragged past
-        // the display edge never produces an out-of-bounds rect. Clamping
-        // happens in logical (point) space.
-        if let Some(bounds) = *self.lock_screen() {
-            let logical_bounds = LogicalRect {
-                left: 0.0,
-                top: 0.0,
-                width: bounds.width as f64 / scale,
-                height: bounds.height as f64 / scale,
-            };
-            rect = rect.clamp_to(logical_bounds);
+        if let Some(expected_sid) = expected_session_id {
+            if expected_sid != live.session_id {
+                self.finishing.store(false, Ordering::SeqCst);
+                return Err(CaptureError::CapturedAlready);
+            }
         }
+
+        let effective_rect = if live.captures.len() == 1 {
+            rect.clamp_to(live.captures[0].descriptor.virtual_rect)
+        } else {
+            rect
+        };
         let out = temp_capture_path("region");
-        let px = rect.scale(scale);
 
         let crop_started = Instant::now();
-        if let Err(e) = crop_png(&full_path, &px, &out) {
-            self.finishing.store(false, Ordering::SeqCst);
-            let _ = std::fs::remove_file(&out);
-            return Err(CaptureError::Io(e));
-        }
+        let composite =
+            match compositor::composite_region(&live.captures, effective_rect, anchor_display_id, &out) {
+                Ok(comp) => comp,
+                Err(e) => {
+                    self.finishing.store(false, Ordering::SeqCst);
+                    let _ = std::fs::remove_file(&out);
+                    return Err(CaptureError::Io(e));
+                }
+            };
         if cfg!(debug_assertions) {
             eprintln!(
-                "[eisen:timing] crop_png: {}ms",
+                "[eisen:timing] composite_region: {}ms",
                 crop_started.elapsed().as_millis()
             );
         }
 
-        if let Some(display) = self.provider.active_geometry() {
-            *self.last_region.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(LastRegion { rect, display });
+        let descriptors: Vec<DisplayDescriptor> = live
+            .captures
+            .iter()
+            .map(|c| c.descriptor.clone())
+            .collect();
+        let desktop = VirtualDesktop::new(descriptors);
+        let anchor_desc = desktop.resolve_anchor_display(
+            anchor_display_id,
+            effective_rect,
+            live.cursor_display_index,
+        );
+        if let Some(anchor_geom) = anchor_desc.map(|d| d.to_display_geometry()) {
+            *self.target_display.lock().unwrap_or_else(|e| e.into_inner()) = Some(anchor_geom);
         }
-        let old = self.lock_last().replace((out.clone(), rect, scale));
+
+        let intersected_geoms: Vec<DisplayGeometry> = desktop
+            .intersected_displays(effective_rect)
+            .into_iter()
+            .map(|d| d.to_display_geometry())
+            .collect();
+        if (!live.single_display_stub || self.provider.active_geometry().is_some())
+            && !intersected_geoms.is_empty()
+        {
+            *self.last_region.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastRegion {
+                rect: effective_rect,
+                displays: intersected_geoms,
+            });
+        }
+
+        let editor_scale = composite.output_ppv.max(composite.anchor_scale).max(1e-6);
+        let session_rect = if live.captures.len() == 1
+            && (live.captures[0].descriptor.css_per_virtual - 1.0).abs() < 1e-6
+        {
+            composite.rect
+        } else {
+            LogicalRect {
+                left: 0.0,
+                top: 0.0,
+                width: (composite.pixel_width as f64 / editor_scale).max(1.0),
+                height: (composite.pixel_height as f64 / editor_scale).max(1.0),
+            }
+        };
+
+        self.cleanup_live_session_files();
+        let old = self
+            .lock_last()
+            .replace((out.clone(), session_rect, editor_scale));
         if let Some((path, _, _)) = old {
             let _ = std::fs::remove_file(&path);
         }
@@ -450,14 +724,15 @@ impl CaptureOrchestrator {
         self.finishing.store(false, Ordering::SeqCst);
         Ok(CaptureSession {
             path: out,
-            rect,
-            scale,
+            rect: session_rect,
+            scale: editor_scale,
         })
     }
 
     pub fn cancel(&self) {
         self.finishing.store(false, Ordering::SeqCst);
         self.busy.store(false, Ordering::SeqCst);
+        self.cleanup_live_session_files();
         let old = self.lock_last().take();
         if let Some((path, _, _)) = old {
             let _ = std::fs::remove_file(&path);
@@ -511,8 +786,23 @@ impl CaptureOrchestrator {
 
     /// Record the display scale factor for converting logical rects to pixels.
     pub fn set_scale(&self, scale: f64) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
         if let Some((_, _, s)) = self.lock_last().as_mut() {
             *s = scale;
+        }
+        if let Some(live) = self.lock_live().as_mut() {
+            if live.single_display_stub {
+                if let Some(cap) = live.captures.first_mut() {
+                    cap.descriptor.scale = scale;
+                    cap.descriptor.pixels_per_virtual = scale;
+                    cap.descriptor.virtual_rect.width = cap.descriptor.pixel_width as f64 / scale;
+                    cap.descriptor.virtual_rect.height = cap.descriptor.pixel_height as f64 / scale;
+                }
+            }
         }
     }
 
@@ -521,6 +811,11 @@ impl CaptureOrchestrator {
     }
 
     pub(crate) fn require_capture_path(&self, expected: &str) -> Result<(), String> {
+        if let Some(live) = self.lock_live().as_ref() {
+            if live.captures.iter().any(|c| c.image_path.as_os_str() == expected) {
+                return Ok(());
+            }
+        }
         if !self
             .lock_last()
             .as_ref()
@@ -607,17 +902,100 @@ impl Drop for TriggerClaimGuard<'_> {
     }
 }
 
+/// Overlay window label for 0-based display index `index`.
+pub(crate) fn overlay_label(index: usize) -> String {
+    format!("overlay-{index}")
+}
+
+/// Return all existing overlay windows (`overlay-*` and legacy `overlay`), sorted stably.
+pub(crate) fn all_overlay_windows(app: &tauri::AppHandle) -> Vec<tauri::WebviewWindow> {
+    use tauri::Manager;
+    let mut windows: Vec<(usize, String, tauri::WebviewWindow)> = app
+        .webview_windows()
+        .into_iter()
+        .filter_map(|(label, win)| {
+            if label == "overlay" {
+                Some((0usize, label, win))
+            } else if let Some(rest) = label.strip_prefix("overlay-") {
+                let idx = rest.parse::<usize>().unwrap_or(usize::MAX);
+                Some((idx, label, win))
+            } else {
+                None
+            }
+        })
+        .collect();
+    windows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    windows.into_iter().map(|(_, _, win)| win).collect()
+}
+
+pub(crate) fn hide_all_overlays(app: &tauri::AppHandle) {
+    for win in all_overlay_windows(app) {
+        let _ = win.hide();
+    }
+}
+
+pub(crate) fn show_all_overlays(app: &tauri::AppHandle) {
+    for win in all_overlay_windows(app) {
+        let _ = win.show();
+    }
+}
+
+pub(crate) fn build_overlay_window<M: tauri::Manager<tauri::Wry>>(
+    manager: &M,
+    label: &str,
+) -> tauri::Result<tauri::WebviewWindow> {
+    let builder = tauri::WebviewWindowBuilder::new(
+        manager,
+        label,
+        tauri::WebviewUrl::App("overlay".into()),
+    )
+    .title("EiSen Overlay")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .visible(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+    builder.build()
+}
+
+fn ensure_overlay_pool(
+    app: &tauri::AppHandle,
+    count: usize,
+    orchestrator: &CaptureOrchestrator,
+) -> Result<Vec<tauri::WebviewWindow>, String> {
+    use tauri::Manager;
+    let mut overlays = Vec::with_capacity(count);
+    let mut newly_created = Vec::new();
+    for i in 0..count {
+        let label = overlay_label(i);
+        if let Some(existing) = app.get_webview_window(&label) {
+            overlays.push(existing);
+        } else {
+            let created = build_overlay_window(app, &label)
+                .map_err(|e| format!("failed to build overlay window {label}: {e}"))?;
+            newly_created.push(label);
+            overlays.push(created);
+        }
+    }
+    if !newly_created.is_empty() {
+        orchestrator.wait_for_overlays_mounted(&newly_created, Duration::from_millis(2000));
+    }
+    Ok(overlays)
+}
+
 /// Convert an overlay presentation failure into a contextual error while
-/// releasing the captured session. Hiding is best-effort because the window
-/// may be the operation that failed or may already be unavailable.
+/// releasing the captured session.
 fn overlay_presentation_failure(
     orchestrator: &CaptureOrchestrator,
-    overlay: Option<&tauri::WebviewWindow>,
+    app: Option<&tauri::AppHandle>,
     operation: &str,
     error: impl std::fmt::Display,
 ) -> String {
-    if let Some(overlay) = overlay {
-        let _ = overlay.hide();
+    if let Some(app) = app {
+        hide_all_overlays(app);
     }
     orchestrator.cancel();
     format!("overlay {operation} failed: {error}")
@@ -626,19 +1004,58 @@ fn overlay_presentation_failure(
 /// Apply one overlay operation and clean up the capture if it fails.
 fn check_overlay_presentation(
     orchestrator: &CaptureOrchestrator,
-    overlay: Option<&tauri::WebviewWindow>,
+    app: Option<&tauri::AppHandle>,
     operation: &str,
     result: Result<(), String>,
 ) -> Result<(), String> {
-    result.map_err(|error| overlay_presentation_failure(orchestrator, overlay, operation, error))
+    result.map_err(|error| overlay_presentation_failure(orchestrator, app, operation, error))
 }
 
-/// Payload for the overlay `capture-ready` event. `scale` is the display
-/// backing scale used to turn selection points into PNG pixels.
 #[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverlayDisplayInfo {
+    pub id: String,
+    pub index: usize,
+    pub virtual_rect: LogicalRect,
+    pub scale: f64,
+    pub css_per_virtual: f64,
+    pub pixels_per_virtual: f64,
+    pub is_primary: bool,
+}
+
+impl From<&DisplayDescriptor> for OverlayDisplayInfo {
+    fn from(d: &DisplayDescriptor) -> Self {
+        OverlayDisplayInfo {
+            id: d.id.clone(),
+            index: d.index,
+            virtual_rect: d.virtual_rect,
+            scale: d.scale,
+            css_per_virtual: d.css_per_virtual,
+            pixels_per_virtual: d.pixels_per_virtual,
+            is_primary: d.is_primary,
+        }
+    }
+}
+
+/// Payload for the overlay `capture-ready` event.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct CaptureReady {
+    pub session_id: String,
+    pub display_index: usize,
+    pub display: OverlayDisplayInfo,
+    pub all_displays: Vec<OverlayDisplayInfo>,
     pub path: String,
     pub scale: f64,
+    pub is_cursor_display: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionReadyPayload {
+    session_id: String,
+    rect: LogicalRect,
+    anchor_display_index: usize,
 }
 
 /// Hide a visible editor before the grab so its window is not in the shot.
@@ -681,12 +1098,9 @@ impl Drop for EditorHold {
     }
 }
 
-/// Begin a capture session: captures the whole active display to a temp PNG,
-/// shows the overlay window and emits `capture-ready` with the image path.
-///
-/// Shared by the `cmd_begin_capture` command, the global hotkey and the
-/// tray's "Capture now" item, so all three trigger the same path.
-/// An open editor is hidden for the grab and its file stays pinned.
+/// Begin a capture session: captures all attached displays to temp PNGs,
+/// opens per-monitor overlay windows (`overlay-0..N-1`) and emits
+/// `capture-ready` to each window with the unified virtual desktop layout.
 pub fn begin_capture(app: &tauri::AppHandle) -> Result<String, String> {
     begin_capture_on(app, None)
 }
@@ -703,27 +1117,23 @@ fn begin_capture_on(
     let Some(_claim) = TriggerClaimGuard::acquire(&orchestrator) else {
         return Err("a capture trigger is already being processed".to_string());
     };
-    let Some(overlay) = app.get_webview_window("overlay") else {
-        return Err(overlay_presentation_failure(
-            &orchestrator,
-            None,
-            "window lookup",
-            "overlay window is unavailable",
-        ));
-    };
+    let existing_overlays = all_overlay_windows(app);
     if orchestrator.is_busy() {
-        if overlay.is_visible().unwrap_or(false) {
-            // The overlay is open, so another trigger means "never mind". Its
+        if existing_overlays
+            .iter()
+            .any(|ov| ov.is_visible().unwrap_or(false))
+        {
+            // An overlay is open, so another trigger means "never mind". Its
             // own cancel path resets the selection and restores focus.
             let source = orchestrator.last().map(|(path, _, _)| path);
-            return overlay
-                .emit_to(
-                    tauri::EventTarget::webview_window("overlay"),
+            for ov in &existing_overlays {
+                let _ = ov.emit_to(
+                    tauri::EventTarget::webview_window(ov.label()),
                     "capture-cancel",
-                    source,
-                )
-                .map_err(|e| e.to_string())
-                .and_then(|()| Err("cancelled the open capture".to_string()));
+                    &source,
+                );
+            }
+            return Err("cancelled the open capture".to_string());
         }
         orchestrator.cancel();
     }
@@ -752,7 +1162,7 @@ fn begin_capture_on(
         release_on_drop: true,
     };
     let hide_started = Instant::now();
-    let _ = overlay.hide();
+    hide_all_overlays(app);
     if cfg!(debug_assertions) {
         eprintln!(
             "[eisen:timing] overlay hide: {}ms",
@@ -767,200 +1177,232 @@ fn begin_capture_on(
             start_started.elapsed().as_millis()
         );
     }
-    // Scale of the display that was just captured (cursor's screen), not
-    // the primary monitor — otherwise a Retina laptop + 1x external crops
-    // with the wrong pixel rect.
-    let scale_started = Instant::now();
-    let scale = orchestrator.active_scale();
-    if cfg!(debug_assertions) {
-        eprintln!(
-            "[eisen:timing] scale lookup: {}ms",
-            scale_started.elapsed().as_millis()
-        );
-    }
-    orchestrator.set_scale(scale);
-    let (path, _, _) = orchestrator.last().ok_or_else(|| {
+
+    let live = orchestrator.live_session().ok_or_else(|| {
         overlay_presentation_failure(
             &orchestrator,
-            Some(&overlay),
+            Some(app),
             "session lookup",
-            "capture did not produce an image",
+            "capture did not produce a live session",
         )
     })?;
-    let path = path.to_string_lossy().to_string();
-    // begin_capture may run on a worker thread now; AppKit elevation is
-    // main-thread-only (MainThreadMarker::new() returns None elsewhere),
-    // so route it through the event loop.
+    let overlays = ensure_overlay_pool(app, live.captures.len(), &orchestrator)
+        .map_err(|e| overlay_presentation_failure(&orchestrator, Some(app), "pool", e))?;
+
     #[cfg(target_os = "macos")]
     {
-        let ov = overlay.clone();
+        let primary_height = crate::platform::mac_adapter::last_primary_height();
+        let pairs: Vec<(tauri::WebviewWindow, LogicalRect)> = overlays
+            .iter()
+            .zip(live.captures.iter())
+            .map(|(ov, cap)| (ov.clone(), cap.descriptor.virtual_rect))
+            .collect();
         check_overlay_presentation(
             &orchestrator,
-            Some(&overlay),
+            Some(app),
             "elevate",
             app.run_on_main_thread(move || {
-                crate::platform::mac_adapter::elevate_overlay_window(&ov);
+                for (ov, rect) in pairs {
+                    crate::platform::mac_adapter::elevate_overlay_window_for_rect(
+                        &ov,
+                        rect,
+                        primary_height,
+                    );
+                }
             })
             .map_err(|e| e.to_string()),
         )?;
     }
     #[cfg(target_os = "windows")]
     {
-        let target =
-            crate::platform::windows_adapter::active_display_geometry().ok_or_else(|| {
-                overlay_presentation_failure(
-                    &orchestrator,
-                    Some(&overlay),
-                    "monitor lookup",
-                    "captured Windows monitor geometry is unavailable",
-                )
-            })?;
-        let monitors = app.available_monitors().map_err(|e| {
-            overlay_presentation_failure(
+        for (ov, cap) in overlays.iter().zip(live.captures.iter()) {
+            let rect = cap.descriptor.virtual_rect;
+            let pos_x = rect.left.round() as i32;
+            let pos_y = rect.top.round() as i32;
+            let size_w = rect.width.round().max(1.0) as u32;
+            let size_h = rect.height.round().max(1.0) as u32;
+            check_overlay_presentation(
                 &orchestrator,
-                Some(&overlay),
-                "monitor enumeration",
-                format!("failed to query Tauri monitors: {e}"),
-            )
-        })?;
-        let geometries = monitors
-            .iter()
-            .map(display_geometry_from_tauri)
-            .collect::<Vec<_>>();
-        let active_idx = matching_monitor_index(target, &geometries).ok_or_else(|| {
-            overlay_presentation_failure(
+                Some(app),
+                "set_position",
+                ov.set_position(tauri::PhysicalPosition::new(pos_x, pos_y))
+                    .map_err(|e| e.to_string()),
+            )?;
+            check_overlay_presentation(
                 &orchestrator,
-                Some(&overlay),
-                "monitor matching",
-                "captured Windows monitor could not be matched to a Tauri monitor",
-            )
-        })?;
-        let monitor = monitors.get(active_idx).ok_or_else(|| {
-            overlay_presentation_failure(
-                &orchestrator,
-                Some(&overlay),
-                "monitor selection",
-                "matched Windows monitor is no longer available",
-            )
-        })?;
-        let size = monitor.size();
-        let pos = monitor.position();
+                Some(app),
+                "set_size",
+                ov.set_size(tauri::PhysicalSize::new(size_w, size_h))
+                    .map_err(|e| e.to_string()),
+            )?;
+        }
+    }
+
+    for ov in &overlays {
         check_overlay_presentation(
             &orchestrator,
-            Some(&overlay),
-            "set_position",
-            overlay
-                .set_position(tauri::PhysicalPosition::new(pos.x, pos.y))
-                .map_err(|e| e.to_string()),
-        )?;
-        check_overlay_presentation(
-            &orchestrator,
-            Some(&overlay),
-            "set_size",
-            overlay
-                .set_size(tauri::PhysicalSize::new(size.width, size.height))
-                .map_err(|e| e.to_string()),
+            Some(app),
+            "show",
+            ov.show().map_err(|e| e.to_string()),
         )?;
     }
-    check_overlay_presentation(
-        &orchestrator,
-        Some(&overlay),
-        "show",
-        overlay.show().map_err(|e| e.to_string()),
-    )?;
-    check_overlay_presentation(
-        &orchestrator,
-        Some(&overlay),
-        "set_focus",
-        overlay.set_focus().map_err(|e| e.to_string()),
-    )?;
+    if let Some(cursor_ov) = overlays.get(live.cursor_display_index) {
+        check_overlay_presentation(
+            &orchestrator,
+            Some(app),
+            "set_focus",
+            cursor_ov.set_focus().map_err(|e| e.to_string()),
+        )?;
+    }
+
+    let all_displays: Vec<OverlayDisplayInfo> = live
+        .captures
+        .iter()
+        .map(|cap| OverlayDisplayInfo::from(&cap.descriptor))
+        .collect();
+
     let emit_started = Instant::now();
-    check_overlay_presentation(
-        &orchestrator,
-        Some(&overlay),
-        "emit capture-ready",
-        overlay
-            .emit_to(
-                tauri::EventTarget::webview_window("overlay"),
+    for (idx, (ov, cap)) in overlays.iter().zip(live.captures.iter()).enumerate() {
+        let path_str = cap.image_path.to_string_lossy().to_string();
+        let payload = CaptureReady {
+            session_id: live.session_id.clone(),
+            display_index: idx,
+            display: all_displays[idx].clone(),
+            all_displays: all_displays.clone(),
+            path: path_str,
+            scale: cap.descriptor.scale,
+            is_cursor_display: idx == live.cursor_display_index,
+        };
+        check_overlay_presentation(
+            &orchestrator,
+            Some(app),
+            "emit capture-ready",
+            ov.emit_to(
+                tauri::EventTarget::webview_window(ov.label()),
                 "capture-ready",
-                CaptureReady {
-                    path: path.clone(),
-                    scale,
-                },
+                payload,
             )
             .map_err(|e| e.to_string()),
-    )?;
+        )?;
+    }
     if cfg!(debug_assertions) {
         eprintln!(
             "[eisen:timing] capture-ready emit: {}ms",
             emit_started.elapsed().as_millis()
         );
     }
+    let primary_path = live
+        .captures
+        .get(live.cursor_display_index)
+        .map(|c| c.image_path.to_string_lossy().to_string())
+        .unwrap_or_default();
     editor_hold.release_on_drop = false;
-    Ok(path)
+    Ok(primary_path)
 }
 
-/// Capture the entire display and show it in the overlay with the full screen
-/// pre-selected, giving the user the same Copy/Edit/Save/OCR/Discard toolbar
-/// as a crop capture — triggered by Ctrl+Shift+3.
+/// Capture all displays and pre-select the full cursor display in the overlay pool.
 pub fn begin_fullscreen_capture(app: &tauri::AppHandle) -> Result<String, String> {
-    // Re-use the normal begin_capture path: this captures the display, stores
-    // it in the orchestrator, shows the overlay, and emits `capture-ready`.
+    use tauri::Manager;
     let path = begin_capture(app)?;
-
-    // After the overlay has the image, emit `fullscreen-ready` so the frontend
-    // can auto-select the entire viewport and show the toolbar immediately.
-    emit_selection_ready(app, "fullscreen-ready", ())?;
+    let orchestrator = app.state::<Arc<CaptureOrchestrator>>();
+    if let Some(live) = orchestrator.live_session() {
+        if let Some(cursor_cap) = live.captures.get(live.cursor_display_index) {
+            emit_selection_ready(
+                app,
+                live.captures.len(),
+                "fullscreen-ready",
+                SelectionReadyPayload {
+                    session_id: live.session_id,
+                    rect: cursor_cap.descriptor.virtual_rect,
+                    anchor_display_index: live.cursor_display_index,
+                },
+            )?;
+        }
+    }
     Ok(path)
 }
 
-/// Capture the display of the last committed region and show the overlay with
-/// that region selected, so Enter copies it at once. With no previous region,
-/// or when its display is gone, this is a normal capture of the cursor's display.
+/// Capture all displays and pre-select the previous region when every display
+/// it intersected still matches the live layout.
 pub fn begin_repeat_capture(app: &tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
 
     let orchestrator = app.state::<Arc<CaptureOrchestrator>>();
     let region = orchestrator.last_region();
-    let path = begin_capture_on(app, region.map(|region| region.display))?;
-    if let Some(region) = region.filter(|r| orchestrator.active_geometry() == Some(r.display)) {
-        emit_selection_ready(app, "region-ready", region.rect)?;
+    let target_bias = region.as_ref().and_then(|r| r.displays.first().copied());
+    let path = begin_capture_on(app, target_bias)?;
+    if let (Some(region), Some(live)) = (region, orchestrator.live_session()) {
+        let live_geoms: Vec<DisplayGeometry> = live
+            .captures
+            .iter()
+            .map(|c| c.descriptor.to_display_geometry())
+            .collect();
+        let all_match = !region.displays.is_empty()
+            && region
+                .displays
+                .iter()
+                .all(|prev| live_geoms.iter().any(|cur| cur == prev));
+        if all_match {
+            let desktop = VirtualDesktop::new(
+                live.captures
+                    .iter()
+                    .map(|c| c.descriptor.clone())
+                    .collect(),
+            );
+            let anchor_idx = desktop
+                .largest_overlap_display(region.rect)
+                .map(|d| d.index)
+                .unwrap_or(live.cursor_display_index);
+            emit_selection_ready(
+                app,
+                live.captures.len(),
+                "region-ready",
+                SelectionReadyPayload {
+                    session_id: live.session_id,
+                    rect: region.rect,
+                    anchor_display_index: anchor_idx,
+                },
+            )?;
+        }
     }
     Ok(path)
 }
 
-/// Tell the overlay, which already has the image, what to select.
+/// Tell active overlays, which already have the images, what virtual region to pre-select.
 fn emit_selection_ready<S: serde::Serialize + Clone>(
     app: &tauri::AppHandle,
+    count: usize,
     event: &str,
     payload: S,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
 
     let orchestrator = app.state::<Arc<CaptureOrchestrator>>();
-    let Some(overlay) = app.get_webview_window("overlay") else {
+    let overlays = all_overlay_windows(app);
+    if overlays.len() < count {
         restore_editor_after_capture(app, &orchestrator);
         return Err(overlay_presentation_failure(
             &orchestrator,
-            None,
+            Some(app),
             "window lookup",
-            "overlay window is unavailable for a pre-selected capture",
+            "overlay windows are unavailable for a pre-selected capture",
         ));
-    };
-    if let Err(err) = check_overlay_presentation(
-        &orchestrator,
-        Some(&overlay),
-        "emit selection",
-        overlay
-            .emit_to(
-                tauri::EventTarget::webview_window("overlay"),
+    }
+    for ov in overlays.into_iter().take(count) {
+        if let Err(err) = check_overlay_presentation(
+            &orchestrator,
+            Some(app),
+            "emit selection",
+            ov.emit_to(
+                tauri::EventTarget::webview_window(ov.label()),
                 event,
-                payload,
+                payload.clone(),
             )
             .map_err(|e| e.to_string()),
-    ) {
-        restore_editor_after_capture(app, &orchestrator);
-        return Err(err);
+        ) {
+            restore_editor_after_capture(app, &orchestrator);
+            return Err(err);
+        }
     }
 
     Ok(())
@@ -1100,6 +1542,38 @@ mod tests {
             *self.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(index);
             Some(index as u32)
         }
+
+        fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, String> {
+            Ok(self
+                .attached
+                .iter()
+                .enumerate()
+                .map(|(index, g)| DisplayDescriptor {
+                    id: index.to_string(),
+                    index,
+                    virtual_rect: LogicalRect {
+                        left: g.x as f64 / g.scale,
+                        top: g.y as f64 / g.scale,
+                        width: g.width as f64 / g.scale,
+                        height: g.height as f64 / g.scale,
+                    },
+                    pixel_width: g.width,
+                    pixel_height: g.height,
+                    scale: g.scale,
+                    css_per_virtual: 1.0,
+                    pixels_per_virtual: g.scale,
+                    is_primary: index == 0,
+                })
+                .collect())
+        }
+
+        fn cursor_virtual_point(&self) -> Option<(f64, f64)> {
+            let g = self.attached.get(self.cursor)?;
+            Some((
+                g.x as f64 / g.scale + (g.width as f64 / g.scale) / 2.0,
+                g.y as f64 / g.scale + (g.height as f64 / g.scale) / 2.0,
+            ))
+        }
     }
 
     fn region() -> LogicalRect {
@@ -1140,27 +1614,57 @@ mod tests {
     }
 
     #[test]
-    fn finish_remembers_the_region_on_the_captured_display() {
+    fn finish_remembers_the_region_on_the_intersected_displays() {
         let o = CaptureOrchestrator::new(TwoDisplayProvider::new(vec![display(0), display(200)], 1));
         assert_eq!(o.last_region(), None);
         o.start().unwrap();
+        // Selection inside display(0)
         o.finish(region()).unwrap();
         assert_eq!(
             o.last_region(),
             Some(LastRegion {
                 rect: region(),
-                display: display(200),
+                displays: vec![display(0)],
             })
         );
+
+        // Selection spanning display(0) and display(200), anchored on display 1
+        let spanning = LogicalRect {
+            left: 180.0,
+            top: 20.0,
+            width: 60.0,
+            height: 40.0,
+        };
+        o.start().unwrap();
+        let session = o.finish_anchored(spanning, Some("1"), None).unwrap();
+        assert_eq!(
+            o.last_region(),
+            Some(LastRegion {
+                rect: spanning,
+                displays: vec![display(0), display(200)],
+            })
+        );
+        assert_eq!(o.target_display(), Some(display(200)));
+        let _ = std::fs::remove_file(&session.path);
     }
 
     #[test]
-    fn a_cancelled_capture_keeps_the_previous_region() {
-        let o = CaptureOrchestrator::new(TwoDisplayProvider::new(vec![display(0)], 0));
+    fn a_cancelled_capture_keeps_the_previous_region_and_deletes_all_temp_files() {
+        let o = CaptureOrchestrator::new(TwoDisplayProvider::new(vec![display(0), display(200)], 1));
         o.start().unwrap();
         o.finish(region()).unwrap();
         o.start().unwrap();
+        let live_paths: Vec<PathBuf> = o
+            .live_session()
+            .unwrap()
+            .captures
+            .into_iter()
+            .map(|c| c.image_path)
+            .collect();
+        assert_eq!(live_paths.len(), 2);
+        assert!(live_paths.iter().all(|p| p.is_file()));
         o.cancel();
+        assert!(live_paths.iter().all(|p| !p.exists()));
         assert_eq!(o.last_region().map(|r| r.rect), Some(region()));
     }
 
@@ -1168,15 +1672,33 @@ mod tests {
     fn repeat_captures_the_region_display_not_the_cursor_display() {
         let o = CaptureOrchestrator::new(TwoDisplayProvider::new(vec![display(0), display(200)], 1));
         o.start_on(Some(display(0))).unwrap();
-        assert_eq!(o.active_geometry(), Some(display(0)));
+        assert_eq!(o.target_display(), Some(display(0)));
+        o.cancel();
     }
 
     #[test]
     fn repeat_falls_back_to_the_cursor_display_when_the_display_is_gone() {
         let o = CaptureOrchestrator::new(TwoDisplayProvider::new(vec![display(0)], 0));
         o.start_on(Some(display(200))).unwrap();
-        assert_eq!(o.active_geometry(), Some(display(0)));
-        assert_ne!(o.active_geometry(), Some(display(200)));
+        assert_eq!(o.target_display(), Some(display(0)));
+        assert_ne!(o.target_display(), Some(display(200)));
+        o.cancel();
+    }
+
+    #[test]
+    fn overlay_mount_handshake_wakes_once_all_labels_report() {
+        let o = Arc::new(CaptureOrchestrator::new(StubProvider::new()));
+        let o_bg = Arc::clone(&o);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            o_bg.mark_overlay_mounted("overlay-1");
+        });
+        o.wait_for_overlays_mounted(&["overlay-1".to_string()], Duration::from_millis(500));
+        assert!(o
+            .mounted_overlays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains("overlay-1"));
     }
 
     #[test]

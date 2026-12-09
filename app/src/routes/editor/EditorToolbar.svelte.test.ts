@@ -166,4 +166,24 @@ describe("EditorToolbar", () => {
     expect(screen.getByRole("button", { name: `${viDict.tools.select} (V)` })).toBeTruthy();
     expect(screen.queryByRole("button", { name: `${en.tools.select} (V)` })).toBeNull();
   });
+
+  it("shows redact pattern selector only when showRedactPattern is true and emits picks", async () => {
+    const hidden = renderToolbar({ showRedactPattern: false });
+    expect(screen.queryByRole("button", { name: en.actions.redactPattern })).toBeNull();
+    hidden.unmount();
+
+    const onpickredactpattern = vi.fn();
+    const { handlers } = renderToolbar({
+      tool: "redact",
+      showRedactPattern: true,
+      showRedactPatterns: true,
+      redactPattern: "stripes",
+      onpickredactpattern,
+    });
+    expect(screen.getByRole("button", { name: en.actions.redactPattern })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: en.redactPatterns.mosaic }));
+    expect(onpickredactpattern).toHaveBeenCalledWith("mosaic");
+    await fireEvent.click(screen.getByRole("button", { name: en.actions.redactPattern }));
+    expect(handlers.ontogglecolors).not.toHaveBeenCalled();
+  });
 });

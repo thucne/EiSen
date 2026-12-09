@@ -1,6 +1,47 @@
 use crate::core::capture::ScreenProvider;
-use std::path::Path;
+use crate::domain::display::{DisplayDescriptor, DisplayGeometry};
+use crate::domain::region::LogicalRect;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Convert a Cocoa bottom-left `NSScreen::frame()` (`(x, y, w, h)`) into a
+/// top-left Y-down virtual desktop `LogicalRect` given the primary screen's
+/// height (screens[0].frame().size.height in Cocoa points).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_screen_to_virtual_rect(
+    frame: (f64, f64, f64, f64),
+    primary_height: f64,
+) -> LogicalRect {
+    let (x, y, w, h) = frame;
+    LogicalRect {
+        left: x,
+        top: primary_height - (y + h),
+        width: w,
+        height: h,
+    }
+}
+
+/// Convert a top-left Y-down virtual desktop `LogicalRect` back into a Cocoa
+/// bottom-left `NSRect` tuple `(x, y, w, h)` using the primary screen height.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn virtual_rect_to_macos_frame(
+    rect: LogicalRect,
+    primary_height: f64,
+) -> (f64, f64, f64, f64) {
+    (
+        rect.left,
+        primary_height - (rect.top + rect.height),
+        rect.width,
+        rect.height,
+    )
+}
+
+/// Convert a Cocoa bottom-left point (e.g. `NSEvent::mouseLocation()`) into a
+/// top-left Y-down virtual desktop point.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_point_to_virtual(point: (f64, f64), primary_height: f64) -> (f64, f64) {
+    (point.0, primary_height - point.1)
+}
 
 /// Which screen frame contains `point`, both in the **same** coordinate
 /// space (Cocoa bottom-left for `NSEvent::mouseLocation` + `NSScreen::frame`).
@@ -36,6 +77,10 @@ struct ActiveScreen {
 
 #[cfg(target_os = "macos")]
 static LAST_ACTIVE: std::sync::Mutex<Option<ActiveScreen>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "macos")]
+static LAST_PRIMARY_HEIGHT: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+#[cfg(target_os = "macos")]
+static LAST_ALL_SCREENS: std::sync::Mutex<Vec<ActiveScreen>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(target_os = "macos")]
 fn on_main<T: Send>(f: impl FnOnce() -> T + Send) -> T {
@@ -65,7 +110,11 @@ fn screen_display_id(screen: &objc2_app_kit::NSScreen) -> u32 {
 }
 
 #[cfg(target_os = "macos")]
-fn describe_screen(screen: &objc2_app_kit::NSScreen, index: usize) -> ActiveScreen {
+fn describe_screen(
+    screen: &objc2_app_kit::NSScreen,
+    index: usize,
+    primary_height: f64,
+) -> (ActiveScreen, DisplayDescriptor) {
     let frame = screen.frame();
     let backing = screen.convertRectToBacking(frame);
     let scale = if frame.size.width > 0.0 {
@@ -73,18 +122,61 @@ fn describe_screen(screen: &objc2_app_kit::NSScreen, index: usize) -> ActiveScre
     } else {
         1.0
     };
-    ActiveScreen {
+    let display_id = screen_display_id(screen);
+    let virtual_rect = macos_screen_to_virtual_rect(
+        (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height),
+        primary_height,
+    );
+    let pixel_width = backing.size.width.round() as u32;
+    let pixel_height = backing.size.height.round() as u32;
+    let descriptor = DisplayDescriptor {
+        id: if display_id != 0 {
+            display_id.to_string()
+        } else {
+            format!("mac-{}", index + 1)
+        },
+        index,
+        virtual_rect,
+        pixel_width,
+        pixel_height,
+        scale,
+        css_per_virtual: 1.0,
+        pixels_per_virtual: scale,
+        is_primary: index == 0,
+    };
+    let active = ActiveScreen {
         display: (index as u32) + 1,
         scale,
-        display_id: screen_display_id(screen),
-        geometry: crate::core::capture::DisplayGeometry {
-            x: (frame.origin.x * scale).round() as i32,
-            y: (frame.origin.y * scale).round() as i32,
-            width: backing.size.width.round() as u32,
-            height: backing.size.height.round() as u32,
-            scale,
-        },
-    }
+        display_id,
+        geometry: descriptor.to_display_geometry(),
+    };
+    (active, descriptor)
+}
+
+#[cfg(target_os = "macos")]
+fn enumerate_macos_screens() -> (f64, Vec<(ActiveScreen, DisplayDescriptor)>) {
+    on_main(|| {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSScreen;
+
+        let mtm = MainThreadMarker::new().expect("AppKit screen list is main-thread-only");
+        let screens = NSScreen::screens(mtm);
+        let n = screens.count();
+        if n == 0 {
+            return (0.0, Vec::new());
+        }
+        let primary_height = screens.objectAtIndex(0).frame().size.height;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            out.push(describe_screen(&screens.objectAtIndex(i), i, primary_height));
+        }
+        (primary_height, out)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn last_primary_height() -> f64 {
+    *LAST_PRIMARY_HEIGHT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(target_os = "macos")]
@@ -102,7 +194,7 @@ fn resolve_active_screen() -> ActiveScreen {
                 display: 1,
                 scale: 1.0,
                 display_id: 0,
-                geometry: crate::core::capture::DisplayGeometry {
+                geometry: DisplayGeometry {
                     x: 0,
                     y: 0,
                     width: 0,
@@ -111,13 +203,14 @@ fn resolve_active_screen() -> ActiveScreen {
                 },
             };
         }
+        let primary_height = screens.objectAtIndex(0).frame().size.height;
         let mut frames = Vec::with_capacity(n);
         for i in 0..n {
             let f = screens.objectAtIndex(i).frame();
             frames.push((f.origin.x, f.origin.y, f.size.width, f.size.height));
         }
         let idx = screen_index_containing((loc.x, loc.y), &frames);
-        describe_screen(&screens.objectAtIndex(idx), idx)
+        describe_screen(&screens.objectAtIndex(idx), idx, primary_height).0
     })
 }
 
@@ -198,7 +291,7 @@ impl ScreenProvider for MacAdapter {
     }
 
     #[cfg(target_os = "macos")]
-    fn active_geometry(&self) -> Option<crate::core::capture::DisplayGeometry> {
+    fn active_geometry(&self) -> Option<DisplayGeometry> {
         LAST_ACTIVE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -207,35 +300,175 @@ impl ScreenProvider for MacAdapter {
     }
 
     #[cfg(target_os = "macos")]
-    fn select_display(&self, target: crate::core::capture::DisplayGeometry) -> Option<u32> {
+    fn select_display(&self, target: DisplayGeometry) -> Option<u32> {
         let screen = on_main(move || {
             let mtm = objc2::MainThreadMarker::new().expect("AppKit screen list is main-thread-only");
             let screens = objc2_app_kit::NSScreen::screens(mtm);
-            (0..screens.count())
-                .map(|i| describe_screen(&screens.objectAtIndex(i), i))
+            let n = screens.count();
+            if n == 0 {
+                return None;
+            }
+            let primary_height = screens.objectAtIndex(0).frame().size.height;
+            (0..n)
+                .map(|i| describe_screen(&screens.objectAtIndex(i), i, primary_height).0)
                 .find(|screen| screen.geometry == target)
         })?;
         *LAST_ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(screen);
         Some(screen.display)
     }
+
+    #[cfg(target_os = "macos")]
+    fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, String> {
+        let (primary_height, items) = enumerate_macos_screens();
+        if items.is_empty() {
+            return Err("no displays found".to_string());
+        }
+        *LAST_PRIMARY_HEIGHT.lock().unwrap_or_else(|e| e.into_inner()) = primary_height;
+        let actives: Vec<ActiveScreen> = items.iter().map(|(a, _)| *a).collect();
+        let descriptors: Vec<DisplayDescriptor> = items.into_iter().map(|(_, d)| d).collect();
+        *LAST_ALL_SCREENS.lock().unwrap_or_else(|e| e.into_inner()) = actives;
+        Ok(descriptors)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn cursor_virtual_point(&self) -> Option<(f64, f64)> {
+        Some(on_main(|| {
+            use objc2::MainThreadMarker;
+            use objc2_app_kit::{NSEvent, NSScreen};
+
+            let mtm = MainThreadMarker::new().expect("AppKit screen list is main-thread-only");
+            let screens = NSScreen::screens(mtm);
+            let primary_height = if screens.count() > 0 {
+                screens.objectAtIndex(0).frame().size.height
+            } else {
+                0.0
+            };
+            let loc = NSEvent::mouseLocation();
+            macos_point_to_virtual((loc.x, loc.y), primary_height)
+        }))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn capture_displays(&self, displays: &[DisplayDescriptor], outs: &[PathBuf]) -> Result<(), String> {
+        if displays.len() != outs.len() {
+            return Err("display/output path count mismatch".to_string());
+        }
+        if displays.is_empty() {
+            return Err("no displays to capture".to_string());
+        }
+
+        let actives = LAST_ALL_SCREENS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let items: Vec<(u32, (u32, u32), &Path, u32)> = displays
+            .iter()
+            .zip(outs.iter())
+            .map(|(d, out)| {
+                let display_id = actives
+                    .iter()
+                    .find(|a| a.display == (d.index as u32) + 1)
+                    .map(|a| a.display_id)
+                    .or_else(|| d.id.parse::<u32>().ok())
+                    .unwrap_or(0);
+                (
+                    display_id,
+                    (d.pixel_width, d.pixel_height),
+                    out.as_path(),
+                    (d.index as u32) + 1,
+                )
+            })
+            .collect();
+
+        let sck_items: Vec<(u32, (u32, u32), &Path)> = items
+            .iter()
+            .filter(|(id, _, _, _)| *id != 0)
+            .map(|(id, size, out, _)| (*id, *size, *out))
+            .collect();
+
+        let mut failed_indices: Vec<usize> = Vec::new();
+        if sck_items.len() == items.len() {
+            let results = screen_capture_kit::capture_many(&sck_items);
+            for (idx, res) in results.into_iter().enumerate() {
+                if let Err(err) = res {
+                    eprintln!(
+                        "[eisen] ScreenCaptureKit failed for display {}, using screencapture: {err}",
+                        items[idx].3
+                    );
+                    failed_indices.push(idx);
+                }
+            }
+        } else {
+            failed_indices = (0..items.len()).collect();
+        }
+
+        if failed_indices.is_empty() {
+            return Ok(());
+        }
+
+        // Spawn `screencapture` concurrently for any display not captured by SCK.
+        let mut children = Vec::with_capacity(failed_indices.len());
+        for idx in failed_indices {
+            let (_, _, out, disp_num) = items[idx];
+            let mut cmd = Command::new("screencapture");
+            cmd.arg("-x").arg("-t").arg("png");
+            if disp_num >= 1 {
+                cmd.arg(format!("-D{disp_num}"));
+            }
+            cmd.arg(out);
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("failed to spawn screencapture: {e}"))?;
+            children.push((child, out));
+        }
+
+        let mut first_err: Option<String> = None;
+        for (mut child, out) in children {
+            match wait_screencapture(&mut child, out) {
+                Ok(()) => {}
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            for out in outs {
+                let _ = std::fs::remove_file(out);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
 }
 
-fn run(mut cmd: Command, out: &Path) -> Result<(), String> {
-    let status = cmd.status().map_err(|e| format!("failed to run screencapture: {e}"))?;
+fn validate_screencapture_output(status: std::process::ExitStatus, out: &Path) -> Result<(), String> {
     if !status.success() {
         let _ = std::fs::remove_file(out);
         return Err("macOS Screen Recording permission required. Please grant permission in System Settings -> Privacy & Security -> Screen Recording.".to_string());
     }
-    // Verify the output file exists and is non-empty
     let meta = std::fs::metadata(out);
     if meta.is_err() || meta.unwrap().len() == 0 {
         let _ = std::fs::remove_file(out);
         return Err("macOS Screen Recording permission required. Please grant permission in System Settings -> Privacy & Security -> Screen Recording.".to_string());
     }
-    // Owner-only perms. The file transiently exists with default perms WHILE
-    // `screencapture` runs — residual risk accepted for this minimal fix.
     crate::core::capture::restrict_permissions(out);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn wait_screencapture(child: &mut std::process::Child, out: &Path) -> Result<(), String> {
+    let status = child
+        .wait()
+        .map_err(|e| format!("failed to run screencapture: {e}"))?;
+    validate_screencapture_output(status, out)
+}
+
+fn run(mut cmd: Command, out: &Path) -> Result<(), String> {
+    let status = cmd.status().map_err(|e| format!("failed to run screencapture: {e}"))?;
+    validate_screencapture_output(status, out)
 }
 
 /// Whether this process currently holds the macOS Screen Recording (TCC)
@@ -471,7 +704,6 @@ mod screen_capture_kit {
     }
 
     struct Filter {
-        display_id: u32,
         size: (u32, u32),
         filter: Retained<AnyObject>,
     }
@@ -479,9 +711,17 @@ mod screen_capture_kit {
     // ScreenCaptureKit, which takes it from any queue.
     unsafe impl Send for Filter {}
 
-    /// Listing shareable content costs about 40 ms, so the filter is reused
-    /// until the display or its size changes, or a grab fails.
-    static FILTER: Mutex<Option<Filter>> = Mutex::new(None);
+    struct SendFilter(Retained<AnyObject>);
+    unsafe impl Send for SendFilter {}
+    impl SendFilter {
+        fn as_obj(&self) -> &AnyObject {
+            &self.0
+        }
+    }
+
+    /// Listing shareable content costs about 40 ms, so filters are cached per
+    /// `CGDirectDisplayID` until a display's size changes or a grab fails.
+    static FILTERS: Mutex<Option<std::collections::HashMap<u32, Filter>>> = Mutex::new(None);
 
     fn manager_class() -> Option<&'static AnyClass> {
         static LOAD: Once = Once::new();
@@ -500,9 +740,9 @@ mod screen_capture_kit {
             .unwrap_or_else(|| "unknown error".to_string())
     }
 
-    fn make_filter(display_id: u32) -> Result<Retained<AnyObject>, String> {
-        struct Display(Retained<AnyObject>);
-        unsafe impl Send for Display {}
+    fn make_filters(display_ids: &[u32]) -> Result<std::collections::HashMap<u32, Retained<AnyObject>>, String> {
+        struct ShareableList(Retained<NSArray<AnyObject>>);
+        unsafe impl Send for ShareableList {}
 
         let (tx, rx) = sync_channel(1);
         let block = RcBlock::new(move |content: *mut AnyObject, error: *mut NSError| {
@@ -511,22 +751,28 @@ mod screen_capture_kit {
                 return;
             }
             let displays: Retained<NSArray<AnyObject>> = unsafe { msg_send![content, displays] };
-            let found = displays.iter().find(|display| {
-                let id: u32 = unsafe { msg_send![&**display, displayID] };
-                id == display_id
-            });
-            let _ = tx.send(found.map(Display).ok_or_else(|| "display not shareable".to_string()));
+            let _ = tx.send(Ok(ShareableList(displays)));
         });
         let class = AnyClass::get(c"SCShareableContent").ok_or("SCShareableContent is unavailable")?;
         let _: () = unsafe { msg_send![class, getShareableContentWithCompletionHandler: &*block] };
-        let display = rx.recv_timeout(TIMEOUT).map_err(|e| e.to_string())??;
+        let list = rx.recv_timeout(TIMEOUT).map_err(|e| e.to_string())??;
 
-        let class = AnyClass::get(c"SCContentFilter").ok_or("SCContentFilter is unavailable")?;
+        let filter_cls = AnyClass::get(c"SCContentFilter").ok_or("SCContentFilter is unavailable")?;
         let none: Retained<NSArray<AnyObject>> = NSArray::new();
-        unsafe {
-            let filter: Allocated<AnyObject> = msg_send![class, alloc];
-            Ok(msg_send![filter, initWithDisplay: &*display.0, excludingWindows: &*none])
+        let mut created = std::collections::HashMap::with_capacity(display_ids.len());
+        for &target_id in display_ids {
+            if let Some(display) = list.0.iter().find(|display| {
+                let id: u32 = unsafe { msg_send![&**display, displayID] };
+                id == target_id
+            }) {
+                let filter: Retained<AnyObject> = unsafe {
+                    let alloc: Allocated<AnyObject> = msg_send![filter_cls, alloc];
+                    msg_send![alloc, initWithDisplay: &*display, excludingWindows: &*none]
+                };
+                created.insert(target_id, filter);
+            }
         }
+        Ok(created)
     }
 
     fn grab(manager: &AnyClass, filter: &AnyObject, size: (u32, u32)) -> Result<Cf, String> {
@@ -583,18 +829,7 @@ mod screen_capture_kit {
         height: u32,
         out: &Path,
     ) -> Result<(), String> {
-        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-        use image::{ExtendedColorType, ImageEncoder};
-
-        let file = std::fs::File::create(out).map_err(|e| e.to_string())?;
-        crate::core::capture::restrict_permissions(out);
-        PngEncoder::new_with_quality(
-            std::io::BufWriter::with_capacity(1 << 20, file),
-            CompressionType::Uncompressed,
-            FilterType::NoFilter,
-        )
-        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())
+        crate::core::compositor::write_uncompressed_rgba_png(rgba, width, height, out)
     }
 
     /// A display has no transparency, so alpha is written as opaque.
@@ -616,23 +851,101 @@ mod screen_capture_kit {
         Ok(rgba)
     }
 
+    fn resolve_filters(items: &[(u32, (u32, u32), &Path)]) -> Result<Vec<SendFilter>, String> {
+        let missing: Vec<(u32, (u32, u32))> = {
+            let mut guard = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+            let map = guard.get_or_insert_with(std::collections::HashMap::new);
+            items
+                .iter()
+                .filter(|(id, size, _)| {
+                    !map.get(id).is_some_and(|f| f.size == *size)
+                })
+                .map(|(id, size, _)| (*id, *size))
+                .collect()
+        };
+
+        if !missing.is_empty() {
+            let missing_ids: Vec<u32> = missing.iter().map(|(id, _)| *id).collect();
+            let created = make_filters(&missing_ids)?;
+            let mut guard = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+            let map = guard.get_or_insert_with(std::collections::HashMap::new);
+            for (id, size) in missing {
+                if let Some(filter) = created.get(&id) {
+                    map.insert(
+                        id,
+                        Filter {
+                            size,
+                            filter: filter.clone(),
+                        },
+                    );
+                }
+            }
+        }
+
+        let guard = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.as_ref().ok_or("no filter map")?;
+        let mut out = Vec::with_capacity(items.len());
+        for (id, size, _) in items {
+            let entry = map
+                .get(id)
+                .filter(|f| f.size == *size)
+                .ok_or_else(|| format!("display {id} not shareable"))?;
+            out.push(SendFilter(entry.filter.clone()));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn capture_many(items: &[(u32, (u32, u32), &Path)]) -> Vec<Result<(), String>> {
+        let Some(manager) = manager_class() else {
+            return items.iter().map(|_| Err("needs macOS 14".to_string())).collect();
+        };
+        let filters = match resolve_filters(items) {
+            Ok(f) => f,
+            Err(e) => return items.iter().map(|_| Err(e.clone())).collect(),
+        };
+
+        let results: Vec<Result<(), String>> = std::thread::scope(|s| {
+            let handles: Vec<_> = items
+                .iter()
+                .zip(filters)
+                .map(|((_, size, out), filter)| {
+                    let sz = *size;
+                    let path = *out;
+                    s.spawn(move || {
+                        grab(manager, filter.as_obj(), sz)
+                            .and_then(|image| write_png(&image, path))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("SCK worker panicked".to_string())))
+                .collect()
+        });
+
+        let mut failed_ids = Vec::new();
+        for (idx, res) in results.iter().enumerate() {
+            if res.is_err() {
+                failed_ids.push(items[idx].0);
+                let _ = std::fs::remove_file(items[idx].2);
+            }
+        }
+        if !failed_ids.is_empty() {
+            let mut guard = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(map) = guard.as_mut() {
+                for id in failed_ids {
+                    map.remove(&id);
+                }
+            }
+        }
+        results
+    }
+
     pub(super) fn capture(display_id: u32, size: (u32, u32), out: &Path) -> Result<(), String> {
-        let manager = manager_class().ok_or("needs macOS 14")?;
-        let mut cached = FILTER.lock().unwrap_or_else(|e| e.into_inner());
-        if !cached.as_ref().is_some_and(|f| f.display_id == display_id && f.size == size) {
-            *cached = Some(Filter {
-                display_id,
-                size,
-                filter: make_filter(display_id)?,
-            });
-        }
-        let filter = cached.as_ref().map(|f| f.filter.clone()).ok_or("no filter")?;
-        let result = grab(manager, &filter, size).and_then(|image| write_png(&image, out));
-        if result.is_err() {
-            *cached = None;
-            let _ = std::fs::remove_file(out);
-        }
-        result
+        capture_many(&[(display_id, size, out)])
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Err("no capture result".to_string()))
     }
 }
 
@@ -1088,6 +1401,34 @@ pub fn start_file_drag(
     session.setAnimatesToStartingPositionsOnCancelOrFail(false);
     FEEDBACK_DRAG_EVENT.with(|slot| *slot.borrow_mut() = None);
     Ok(())
+}
+
+/// Elevate an overlay window above the macOS Menu Bar and Dock (NSScreenSaverWindowLevel)
+/// and align it exactly to `rect` in top-left virtual points. Must run on the main thread.
+#[cfg(target_os = "macos")]
+pub fn elevate_overlay_window_for_rect(
+    window: &tauri::WebviewWindow,
+    rect: LogicalRect,
+    primary_height: f64,
+) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    if let Ok(ns_win_ptr) = window.ns_window() {
+        let ns_win = ns_win_ptr as *mut NSWindow;
+        unsafe {
+            let win: &NSWindow = &*ns_win;
+            win.setStyleMask(NSWindowStyleMask::from_bits_truncate(0));
+            win.setLevel(1000);
+            win.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+            let (x, y, w, h) = virtual_rect_to_macos_frame(rect, primary_height);
+            win.setFrame_display(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)), true);
+        }
+    }
 }
 
 /// Elevate the overlay window above the macOS Menu Bar and Dock (NSScreenSaverWindowLevel)
@@ -1552,9 +1893,59 @@ pub fn apply_monitor_action(
 #[cfg(test)]
 mod tests {
     use super::{
-        drag_outcome_for_operation, left_mouse_button_is_pressed, matches_feedback_drag_event,
-        screen_index_containing, window_origin_for_drag, DragOutcome,
+        drag_outcome_for_operation, left_mouse_button_is_pressed, macos_point_to_virtual,
+        macos_screen_to_virtual_rect, matches_feedback_drag_event, screen_index_containing,
+        virtual_rect_to_macos_frame, window_origin_for_drag, DragOutcome,
     };
+    use crate::domain::region::LogicalRect;
+
+    #[test]
+    fn appkit_screen_and_point_convert_cleanly_across_negative_and_offset_monitors() {
+        let primary_h = 982.0;
+        // Primary display
+        let primary = macos_screen_to_virtual_rect((0.0, 0.0, 1512.0, 982.0), primary_h);
+        assert_eq!(
+            primary,
+            LogicalRect {
+                left: 0.0,
+                top: 0.0,
+                width: 1512.0,
+                height: 982.0,
+            }
+        );
+
+        // Taller monitor placed to the left, bottom-aligned with primary
+        let left_frame = (-1920.0, 0.0, 1920.0, 1080.0);
+        let left_v = macos_screen_to_virtual_rect(left_frame, primary_h);
+        assert_eq!(
+            left_v,
+            LogicalRect {
+                left: -1920.0,
+                top: -98.0,
+                width: 1920.0,
+                height: 1080.0,
+            }
+        );
+        assert_eq!(virtual_rect_to_macos_frame(left_v, primary_h), left_frame);
+
+        // Monitor stacked directly above primary
+        let top_frame = (0.0, 982.0, 1440.0, 900.0);
+        let top_v = macos_screen_to_virtual_rect(top_frame, primary_h);
+        assert_eq!(
+            top_v,
+            LogicalRect {
+                left: 0.0,
+                top: -900.0,
+                width: 1440.0,
+                height: 900.0,
+            }
+        );
+        assert_eq!(virtual_rect_to_macos_frame(top_v, primary_h), top_frame);
+
+        // Point round-trip
+        assert_eq!(macos_point_to_virtual((0.0, 982.0), primary_h), (0.0, 0.0));
+        assert_eq!(macos_point_to_virtual((-500.0, 540.0), primary_h), (-500.0, 442.0));
+    }
 
     #[test]
     fn screen_index_containing_picks_the_second_of_two_disjoint_frames() {

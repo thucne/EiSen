@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
+  import { listen } from "@tauri-apps/api/event";
   import { disable, enable } from "@tauri-apps/plugin-autostart";
   import { open } from "@tauri-apps/plugin-dialog";
   import * as api from "$lib/api";
@@ -20,6 +21,7 @@
     Settings,
     PenLine,
     Clock,
+    RefreshCw,
     Volume2, GalleryThumbnails,
   } from "@lucide/svelte";
 
@@ -28,6 +30,7 @@
   let cfg = $state<api.AppConfig | null>(null);
   let appVersion = $state<string>("0.2.6");
   let isWindows = $state(false);
+  let updaterStatus = $state<api.UpdaterStatus | null>(null);
   let toast = $state<{
     message: string;
     kind: "ok" | "err";
@@ -54,7 +57,22 @@
     isWindows = isWindowsUserAgent(navigator.userAgent);
     void initLang();
     api.getAppVersion().then((v) => { if (v) appVersion = v; }).catch(() => {});
+    api.getUpdaterStatus().then((s) => { if (s) updaterStatus = s; }).catch(() => {});
+    let disposed = false;
+    let unUpdateStatus: (() => void) | undefined;
+    void listen<api.UpdaterStatus>("update-status", (e) => {
+      updaterStatus = e.payload;
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else unUpdateStatus = unlisten;
+      })
+      .catch(() => {});
     void load();
+    return () => {
+      disposed = true;
+      unUpdateStatus?.();
+    };
   });
 
   async function load() {
@@ -95,6 +113,9 @@
       patch.thumbnail_duration = next.thumbnail_duration;
     }
     if (previous.pen_smoothing !== next.pen_smoothing) patch.pen_smoothing = next.pen_smoothing;
+    if (previous.auto_check_updates !== next.auto_check_updates) {
+      patch.auto_check_updates = next.auto_check_updates;
+    }
     return patch;
   }
 
@@ -200,6 +221,60 @@
     const value = (e.target as HTMLSelectElement).value as api.PenSmoothing;
     await save({ ...cfg, pen_smoothing: value });
   }
+
+  async function onAutoCheckUpdatesToggle(e: Event) {
+    if (!cfg) return;
+    const on = (e.target as HTMLInputElement).checked;
+    await save({ ...cfg, auto_check_updates: on });
+  }
+
+  async function onCheckForUpdates() {
+    try {
+      const next = await api.checkForUpdate();
+      updaterStatus = next;
+      if (next.state === "up_to_date") {
+        showToast(t.updates.upToDate, "ok");
+      } else if (next.state === "error" && next.error) {
+        showToast(`${t.updates.checkFailed}: ${next.error}`, "err", true);
+      }
+    } catch (err) {
+      showToast(`${t.updates.checkFailed}: ${String(err)}`, "err", true);
+    }
+  }
+
+  async function onInstallUpdate() {
+    try {
+      await api.installUpdate();
+    } catch (err) {
+      showToast(`${t.updates.installFailed}: ${String(err)}`, "err", true);
+    }
+  }
+
+  const updateSummary = $derived.by(() => {
+    if (!updaterStatus) return t.updates.autoCheckHelp;
+    switch (updaterStatus.state) {
+      case "checking":
+        return t.updates.checking;
+      case "up_to_date":
+        return t.updates.upToDate;
+      case "available":
+        return updaterStatus.update
+          ? t.updates.available.replace("{version}", `v${updaterStatus.update.version}`)
+          : t.updates.autoCheckHelp;
+      case "downloading": {
+        const pct = Math.round((updaterStatus.progress ?? 0) * 100);
+        return t.updates.downloading.replace("{pct}", String(pct));
+      }
+      case "installing":
+        return t.updates.installing;
+      case "error":
+        return updaterStatus.error
+          ? `${t.updates.checkFailed}: ${updaterStatus.error}`
+          : t.updates.checkFailed;
+      default:
+        return t.updates.autoCheckHelp;
+    }
+  });
 
   async function onReset() {
     if (!cfg) return;
@@ -386,6 +461,47 @@
         </select>
       </div>
 
+      <!-- Updates (direct DMG / NSIS installs only; absent in Microsoft Store MSIX) -->
+      {#if updaterStatus?.supported}
+        <div class="setting-row">
+          <div class="row-label">
+            <RefreshCw size={18} class="row-icon" />
+            <div>
+              <h3>{t.updates.autoCheck}</h3>
+              <p>{updateSummary}</p>
+            </div>
+          </div>
+          <div class="row-controls">
+            {#if (updaterStatus.state === "available" || updaterStatus.state === "downloading" || updaterStatus.state === "installing") && updaterStatus.update}
+              <button
+                class="btn-primary-sm"
+                disabled={updaterStatus.state === "downloading" || updaterStatus.state === "installing"}
+                onclick={onInstallUpdate}
+              >
+                {t.updates.installNow}
+              </button>
+            {:else}
+              <button
+                class="btn-secondary"
+                disabled={updaterStatus.state === "checking"}
+                onclick={onCheckForUpdates}
+              >
+                {updaterStatus.state === "checking" ? t.updates.checking : t.updates.checkNow}
+              </button>
+            {/if}
+            <label class="toggle-switch">
+              <input
+                type="checkbox"
+                aria-label={t.updates.autoCheck}
+                checked={cfg.auto_check_updates ?? true}
+                onchange={onAutoCheckUpdatesToggle}
+              />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      {/if}
+
       <!-- Reset defaults -->
       <div class="setting-row">
         <div class="row-label">
@@ -568,6 +684,31 @@
 
   .btn-secondary:hover {
     background: rgba(255, 255, 255, 0.15);
+  }
+
+  .row-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+
+  .btn-primary-sm {
+    display: inline-flex;
+    align-items: center;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: var(--accent-gradient, linear-gradient(135deg, #6366f1, #a855f7));
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .btn-primary-sm:disabled,
+  .btn-secondary:disabled {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .btn-danger {

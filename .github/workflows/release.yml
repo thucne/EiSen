@@ -64,7 +64,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run tauri -- build --bundles dmg,app
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: npm run tauri -- build --bundles dmg,app --config '{"bundle":{"createUpdaterArtifacts":true}}'
 
       - name: Verify macOS signature and notarization
         shell: bash
@@ -104,6 +106,12 @@ jobs:
               shasum -a 256 --check "$(basename "$checksum")"
             )
           done
+          tarballs=(app/src-tauri/target/release/bundle/macos/*.app.tar.gz)
+          sigs=(app/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig)
+          if (( ${#tarballs[@]} != 1 || ${#sigs[@]} != 1 )); then
+            echo "expected one macOS updater tarball and signature, found ${#tarballs[@]} / ${#sigs[@]}" >&2
+            exit 1
+          fi
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
@@ -112,6 +120,8 @@ jobs:
           path: |
             app/src-tauri/target/release/bundle/dmg/*.dmg
             app/src-tauri/target/release/bundle/dmg/*.dmg.sha256
+            app/src-tauri/target/release/bundle/macos/*.app.tar.gz
+            app/src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
 
   build-windows:
@@ -186,10 +196,13 @@ jobs:
         shell: pwsh
         env:
           EISEN_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           $thumbprint = ($env:EISEN_WINDOWS_CERTIFICATE_THUMBPRINT -replace '\s', '').ToUpperInvariant()
           $env:TAURI_CONFIG = @{
             bundle = @{
+              createUpdaterArtifacts = $true
               windows = @{
                 certificateThumbprint = $thumbprint
                 digestAlgorithm = "sha256"
@@ -203,7 +216,16 @@ jobs:
         if: ${{ inputs.allow_unsigned_windows == true }}
         working-directory: app
         shell: pwsh
-        run: npm run tauri -- build --bundles nsis --no-sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          $env:TAURI_CONFIG = @{
+            bundle = @{
+              createUpdaterArtifacts = $true
+            }
+          } | ConvertTo-Json -Compress
+          npm run tauri -- build --bundles nsis --no-sign
 
       - name: Verify Windows Authenticode signatures
         if: ${{ inputs.allow_unsigned_windows == false }}
@@ -240,10 +262,28 @@ jobs:
 
       - name: Prepare Windows release artifacts
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           $installers = @(Get-ChildItem "app/src-tauri/target/release/bundle/nsis" -File -Filter *.exe)
-          if ($installers.Count -eq 0) {
-            throw "No Windows NSIS installer was produced"
+          if ($installers.Count -ne 1) {
+            throw "Expected one Windows NSIS installer, found $($installers.Count)"
+          }
+          $sigs = @(Get-ChildItem "app/src-tauri/target/release/bundle/nsis" -File -Filter *.exe.sig)
+          if ($sigs.Count -eq 0) {
+            $appVersion = $env:RELEASE_TAG.TrimStart('v')
+            foreach ($installer in $installers) {
+              npm --prefix app run tauri -- signer sign "$($installer.FullName)" --app-version "$appVersion"
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to sign updater payload $($installer.Name)"
+              }
+            }
+            $sigs = @(Get-ChildItem "app/src-tauri/target/release/bundle/nsis" -File -Filter *.exe.sig)
+          }
+          if ($sigs.Count -ne 1) {
+            throw "Expected one Windows NSIS updater signature, found $($sigs.Count)"
           }
           foreach ($installer in $installers) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName).Hash.ToLowerInvariant()
@@ -261,6 +301,7 @@ jobs:
           path: |
             app/src-tauri/target/release/bundle/nsis/*.exe
             app/src-tauri/target/release/bundle/nsis/*.exe.sha256
+            app/src-tauri/target/release/bundle/nsis/*.exe.sig
           if-no-files-found: error
 
   publish:
@@ -297,7 +338,10 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$(find release/macos -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$(find release/macos -maxdepth 1 -name '*.app.tar.gz' -print -quit)"
+          test -n "$(find release/macos -maxdepth 1 -name '*.app.tar.gz.sig' -print -quit)"
           test -n "$(find release/windows -maxdepth 1 -name '*.exe' -print -quit)"
+          test -n "$(find release/windows -maxdepth 1 -name '*.exe.sig' -print -quit)"
           (
             cd release/macos
             sha256sum -c -- *.dmg.sha256
@@ -306,6 +350,57 @@ jobs:
             cd release/windows
             sha256sum -c -- *.exe.sha256
           )
+
+      - name: Generate updater manifest (latest.json)
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_VERSION: ${{ steps.release_metadata.outputs.version }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.parse import quote
+
+          tag = os.environ["RELEASE_TAG"]
+          version = os.environ["RELEASE_VERSION"]
+          repo = os.environ["GITHUB_REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          mac_tar = sorted(Path("release/macos").glob("*.app.tar.gz"))
+          mac_sig = sorted(Path("release/macos").glob("*.app.tar.gz.sig"))
+          win_exe = sorted(Path("release/windows").glob("*.exe"))
+          win_sig = sorted(Path("release/windows").glob("*.exe.sig"))
+
+          if len(mac_tar) != 1 or len(mac_sig) != 1 or len(win_exe) != 1 or len(win_sig) != 1:
+              raise SystemExit(
+                  f"Unexpected updater artifact counts: mac=({len(mac_tar)},{len(mac_sig)}) win=({len(win_exe)},{len(win_sig)})"
+              )
+
+          mac_sig_text = mac_sig[0].read_text(encoding="utf-8").strip()
+          win_sig_text = win_sig[0].read_text(encoding="utf-8").strip()
+          if not mac_sig_text or not win_sig_text:
+              raise SystemExit("Updater signature file is empty")
+
+          manifest = {
+              "version": version,
+              "notes": f"EiSen v{version} adds multi-monitor spanning capture, customizable Redact patterns & color, and in-app updates.",
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "darwin-aarch64": {
+                      "signature": mac_sig_text,
+                      "url": f"{base_url}/{quote(mac_tar[0].name)}",
+                  },
+                  "windows-x86_64": {
+                      "signature": win_sig_text,
+                      "url": f"{base_url}/{quote(win_exe[0].name)}",
+                  },
+              },
+          }
+          Path("release/latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
 
       - name: Publish the cross-platform release
         uses: softprops/action-gh-release@v2
@@ -318,20 +413,27 @@ jobs:
             EiSen v${{ steps.release_metadata.outputs.version }} is a cross-platform release for macOS and Windows. macOS is distributed as a signed and notarized DMG. Windows users should prefer the Microsoft Store listing; this GitHub release also includes the unsigned direct NSIS fallback.
 
             ### ✨ Highlights & Improvements
+            - **Multi-monitor spanning capture (macOS & Windows):** Freeze and select seamlessly across multiple displays — including mixed Retina (`2x`) and standard (`1x`) setups — with cross-screen drag, resize, pan, and DPI-accurate compositing.
+            - **Custom Redact patterns & color:** Choose between Solid, Stripes, Crosshatch, and Mosaic opaque redaction fills and pick a dedicated redaction color (including Eyedropper support) independently of annotation strokes.
+            - **Signed in-app updater (direct installs):** Direct macOS DMG and Windows NSIS installs can check GitHub Releases (`latest.json`) daily or on demand and verify Minisign signatures before installing. Microsoft Store MSIX builds disable and exclude this updater so the Store manages updates natively.
             - **Cross-platform distribution:** macOS and Windows artifacts are published together from the same release tag.
             - **Persistent History:** Up to 50 saved captures remain in History across relaunches. On the first launch after upgrading, EiSen imports up to 50 newest EiSen_*.png files from the configured save folder. Removing a History item leaves its PNG on disk.
             - **Windows Store:** The Microsoft Store listing at https://apps.microsoft.com/detail/9NRLQNXFVBF8 remains the recommended Windows installation path. The Store may offer an earlier version until certification completes.
             - **Windows hotkey resilience:** EiSen prefers PrintScreen and automatically switches to Ctrl + Shift + 5 when another application already owns it, so capture remains available after installation.
-            - **Release integrity:** Every downloadable artifact includes a matching SHA-256 sidecar verified before publication.
+            - **Release integrity:** Every downloadable artifact includes a matching SHA-256 sidecar verified before publication, plus signed updater artifacts (`latest.json`, `.app.tar.gz.sig`, `.exe.sig`).
             - **Windows installer status:** ${{ inputs.allow_unsigned_windows && 'UNSIGNED compatibility release. Windows SmartScreen may show Unknown publisher or Windows protected your PC; managed devices may block it. Verify the published SHA-256 sidecar before running.' || 'Authenticode-signed release. Verify the published SHA-256 sidecar before running.' }}
 
             ### 🔐 Checksums
             - Verify the matching `.sha256` sidecar before installing. The sidecar is published next to each DMG and Windows installer.
 
-            EiSen does not include a background auto-updater. Download future versions from the official GitHub Releases page or eisen.a302.link.
+            Direct macOS DMG and Windows NSIS installations can check for updates from the tray menu or Settings; future signed releases can also be downloaded from the official GitHub Releases page or eisen.a302.link.
           files: |
             release/macos/*.dmg
             release/macos/*.dmg.sha256
+            release/macos/*.app.tar.gz
+            release/macos/*.app.tar.gz.sig
             release/windows/*.exe
             release/windows/*.exe.sha256
+            release/windows/*.exe.sig
+            release/latest.json
           fail_on_unmatched_files: true

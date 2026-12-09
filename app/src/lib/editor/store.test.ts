@@ -33,6 +33,8 @@ import {
   selectedId,
   setColor,
   setCrop,
+  setRedactColor,
+  setRedactPattern,
   setStrokeSize,
   setText,
   setTool,
@@ -40,6 +42,8 @@ import {
   tool,
   undo,
   nudgeSelection,
+  redactColor,
+  redactPattern,
 } from "./store";
 
 const getElements = () => get(elements);
@@ -720,5 +724,43 @@ describe("crop", () => {
     const size = get(strokeSize);
     setTool("crop");
     expect(get(strokeSize)).toBe(size);
+  });
+});
+
+describe("redact dedicated color and pattern", () => {
+  it("keeps redact color separate from drawing color and supports undoable edits", () => {
+    setColor("#ef4444");
+    setRedactColor("#0f172a");
+    setRedactPattern("stripes");
+    expect(get(color)).toBe("#ef4444");
+    expect(get(redactColor)).toBe("#0f172a");
+    expect(get(redactPattern)).toBe("stripes");
+
+    const id = beginDraw("redact", { x: 10, y: 10 });
+    extendDraw(id, { x: 60, y: 40 });
+    endDraw(id);
+    expect(getElements()[0]).toMatchObject({
+      kind: "redact",
+      color: "#0f172a",
+      redactPattern: "stripes",
+    });
+
+    setRedactColor("#10b981");
+    setRedactPattern("mosaic");
+    expect(getElements()[0]).toMatchObject({
+      color: "#10b981",
+      redactPattern: "mosaic",
+    });
+    expect(get(color)).toBe("#ef4444");
+
+    undo();
+    expect(getElements()[0]).toMatchObject({
+      color: "#10b981",
+      redactPattern: "stripes",
+    });
+
+    // Reset defaults for isolation across test suites
+    setRedactColor("#000000");
+    setRedactPattern("solid");
   });
 });

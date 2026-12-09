@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "EiSen",
-  "version": "1.1.5",
+  "version": "1.2.0",
   "identifier": "com.trantrongthuc.eisen",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -41,5 +41,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIxM0U2RTJBNUIwQUE3NzYKUldSMnB3cGJLbTQrc1ZKL1Fybzk2d1NLNmRLTUh2ZTR0Umd3R3NnR3RPTS9EaHlnKzB4NnlISnoK",
+      "endpoints": [
+        "https://github.com/thucne/EiSen/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

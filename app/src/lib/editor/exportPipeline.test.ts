@@ -362,8 +362,13 @@ describe("compositeBlurRegions", () => {
 });
 
 describe("redaction export", () => {
-  function redactElement(p1: Point, p2: Point): Element {
-    const el = createElement("redact", p1, "#ff0000", 4);
+  function redactElement(
+    p1: Point,
+    p2: Point,
+    color = "#000000",
+    pattern?: "solid" | "stripes" | "crosshatch" | "mosaic",
+  ): Element {
+    const el = createElement("redact", p1, color, 4, 1, undefined, pattern);
     return extendElement(el, p1, p2);
   }
 
@@ -374,8 +379,17 @@ describe("redaction export", () => {
       globalCompositeOperation: "multiply",
       filter: "blur(8px)",
       fillStyle: "#ffffff",
+      strokeStyle: "#000000",
+      lineWidth: 1,
+      lineCap: "butt",
       save: () => {},
       restore: () => {},
+      beginPath: () => {},
+      rect: () => {},
+      clip: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {},
       fillRect(...rect: number[]) {
         fills.push({
           rect,
@@ -400,18 +414,30 @@ describe("redaction export", () => {
     ]);
   });
 
-  it("paints opaque black, whatever color was picked or state the canvas is in", () => {
-    const { ctx, fills } = recordingCtx();
-    paintRedaction(ctx, redactElement({ x: 10, y: 20 }, { x: 30, y: 40 }), 1);
-    expect(fills).toEqual([
+  it("paints custom opaque color or falls back to #000000 on transparent/invalid inputs", () => {
+    const custom = recordingCtx();
+    paintRedaction(custom.ctx, redactElement({ x: 10, y: 20 }, { x: 30, y: 40 }, "#ef4444"), 1);
+    expect(custom.fills).toEqual([
       {
         rect: [10, 20, 20, 20],
-        fillStyle: "#000000",
+        fillStyle: "#ef4444",
         alpha: 1,
         op: "source-over",
         filter: "none",
       },
     ]);
+
+    const unsafe = recordingCtx();
+    paintRedaction(unsafe.ctx, redactElement({ x: 10, y: 20 }, { x: 30, y: 40 }, "rgba(255,0,0,0.2)"), 1);
+    expect(unsafe.fills[0].fillStyle).toBe("#000000");
+    expect(unsafe.fills[0].alpha).toBe(1);
+  });
+
+  it("paints solid base before pattern overlays for non-solid redactions", () => {
+    const { ctx, fills } = recordingCtx();
+    paintRedaction(ctx, redactElement({ x: 0, y: 0 }, { x: 24, y: 16 }, "#0f172a", "mosaic"), 1);
+    expect(fills[0]).toMatchObject({ rect: [0, 0, 24, 16], fillStyle: "#0f172a", alpha: 1 });
+    expect(fills.length).toBeGreaterThan(1);
   });
 
   it("rounds fractional edges outward at the export scale", () => {

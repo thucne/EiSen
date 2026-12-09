@@ -29,10 +29,17 @@ export const en = {
     back: "Back",
     extractText: "Extract & Copy Text",
     colorPalette: "Color Palette",
+    redactPattern: "Redact Pattern",
     strokeSize: "Stroke / Font Size",
     expandToolbar: "Expand Toolbar",
     collapseToolbar: "Collapse Toolbar",
     saveFile: "Save File",
+  },
+  redactPatterns: {
+    solid: "Solid",
+    stripes: "Diagonal Stripes",
+    crosshatch: "Crosshatch",
+    mosaic: "Opaque Mosaic",
   },
   toasts: {
     copied: "Copied to clipboard",
@@ -143,6 +150,23 @@ export const en = {
   eyedropper: {
     copied: "Copied {hex}",
     clickHint: "Click / C",
+  },
+  updates: {
+    title: "Updates",
+    autoCheck: "Automatically check for updates",
+    autoCheckHelp: "Check GitHub Releases daily in the background. You choose when to install",
+    checkNow: "Check for updates",
+    checking: "Checking…",
+    upToDate: "You’re on the latest version",
+    available: "EiSen {version} is available",
+    installNow: "Install & restart",
+    downloading: "Downloading update… {pct}%",
+    installing: "Installing update…",
+    later: "Later",
+    checkFailed: "Update check failed",
+    installFailed: "Update failed",
+    bannerTitle: "EiSen {version} is ready",
+    bannerBody: "A signed update is available to download and install.",
   },
 };
 

@@ -13,7 +13,6 @@
     arrowHeadPoints,
     arrowShaftEnd,
     bbox,
-    REDACT_FILL,
     clampTextPlacement,
     drawableStrokePoints,
     smoothPathD,
@@ -30,11 +29,17 @@
     type Element,
     type Point,
     type Rect,
+    type RedactPattern,
     type ResizeHandle,
     type ShapeElement,
     type TextElement,
     type Tool,
   } from "$lib/editor/elements";
+  import {
+    mosaicTileColor,
+    normalizeOpaqueColor,
+    redactPalette,
+  } from "$lib/editor/redact";
   import {
     buildLoupeGrid,
     loupeSourceRect,
@@ -96,6 +101,8 @@
     hasEdits,
     penSmoothing,
     moveTo,
+    redactColor,
+    redactPattern,
     redo,
     remove,
     reset,
@@ -104,6 +111,8 @@
     selectedId,
     setColor,
     setCrop,
+    setRedactColor,
+    setRedactPattern,
     setStrokeSize,
     setTool,
     setText,
@@ -167,6 +176,8 @@
   // Interactive popovers & collapse state
   let showColors = $state(false);
   let showSizes = $state(false);
+  let showRedactPatterns = $state(false);
+  let eyedropperTargetsRedact = $state(false);
   let isCollapsed = $state(false);
 
   type DragState =
@@ -197,9 +208,31 @@
 
   const selected = $derived($elements.find((e) => e.id === $selectedId) ?? null);
   type RedactionElement = ShapeElement & { kind: "redact" };
+  const selectedRedact = $derived<RedactionElement | null>(
+    selected?.kind === "redact" ? (selected as RedactionElement) : null,
+  );
+  const redactMode = $derived(
+    $tool === "redact" ||
+      selectedRedact != null ||
+      ($tool === "eyedropper" && eyedropperTargetsRedact),
+  );
+  const activeColor = $derived(
+    redactMode ? normalizeOpaqueColor(selectedRedact?.color ?? $redactColor) : $color,
+  );
+  const activeRedactPattern = $derived<RedactPattern>(
+    selectedRedact?.redactPattern ?? $redactPattern,
+  );
   const redactionElements = $derived(
     $elements.filter((element): element is RedactionElement => element.kind === "redact"),
   );
+  const patternedRedactions = $derived(
+    redactionElements.filter((r) => (r.redactPattern ?? "solid") !== "solid"),
+  );
+  function redactSvgFill(el: RedactionElement): string {
+    return (el.redactPattern ?? "solid") === "solid"
+      ? normalizeOpaqueColor(el.color)
+      : `url(#redact-pat-${el.id})`;
+  }
   const redactionCountBeforeBlur = $derived.by(() => {
     const counts = new Map<number, number>();
     let count = 0;
@@ -222,6 +255,9 @@
 
   $effect(() => {
     if (!sizeControl) showSizes = false;
+  });
+  $effect(() => {
+    if (!redactMode) showRedactPatterns = false;
   });
   const editingTextEl = $derived(
     $editingId != null
@@ -495,6 +531,7 @@
 
     showColors = false;
     showSizes = false;
+    showRedactPatterns = false;
 
     if ($tool === "eyedropper") {
       copyPickedColor();
@@ -759,9 +796,10 @@
         break;
       case "escape": {
         e.preventDefault();
-        if (showColors || showSizes) {
+        if (showColors || showSizes || showRedactPatterns) {
           showColors = false;
           showSizes = false;
+          showRedactPatterns = false;
           break;
         }
         if (drag) cancelDrag();
@@ -804,7 +842,13 @@
 
   function pickColor(c: string) {
     commitIfEditing();
-    setColor(c);
+    if (redactMode) setRedactColor(c);
+    else setColor(c);
+  }
+
+  function pickRedactPattern(p: RedactPattern) {
+    commitIfEditing();
+    setRedactPattern(p);
   }
 
   function copyPickedColor() {
@@ -824,6 +868,11 @@
     if (t === "crop" && $tool !== "crop") {
       select(null);
       cropDraft = $crop ?? fullImage;
+    }
+    if (t === "eyedropper") {
+      eyedropperTargetsRedact = $tool === "redact" || selectedRedact != null;
+    } else {
+      eyedropperTargetsRedact = false;
     }
     setTool(t);
     if (t === "eyedropper" && imageSrc && canvasW > 0 && canvasH > 0) {
@@ -933,6 +982,34 @@
             <filter id="pixel-blur" x="0" y="0" width="100%" height="100%">
               <feGaussianBlur stdDeviation="8" />
             </filter>
+            {#each patternedRedactions as r (r.id)}
+              {@const pat = r.redactPattern ?? "solid"}
+              {@const pal = redactPalette(r.color)}
+              {#if pat === "stripes" || pat === "crosshatch"}
+                <pattern id="redact-pat-{r.id}" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <rect width="12" height="12" fill={pal.base} />
+                  <rect x="0" y="0" width="4" height="12" fill={pal.stripe} />
+                  {#if pat === "crosshatch"}
+                    <rect x="0" y="0" width="12" height="4" fill={pal.stripe} />
+                  {/if}
+                </pattern>
+              {:else if pat === "mosaic"}
+                <pattern id="redact-pat-{r.id}" width="32" height="32" patternUnits="userSpaceOnUse">
+                  <rect width="32" height="32" fill={pal.base} />
+                  {#each [0, 1, 2, 3] as row}
+                    {#each [0, 1, 2, 3] as col}
+                      <rect
+                        x={col * 8}
+                        y={row * 8}
+                        width="8"
+                        height="8"
+                        fill={mosaicTileColor(r.id, col, row, pal.mosaicShades)}
+                      />
+                    {/each}
+                  {/each}
+                </pattern>
+              {/if}
+            {/each}
           </defs>
 
           <!-- Captured Base Image -->
@@ -1052,7 +1129,7 @@
                         y={redact.y}
                         width={redact.width}
                         height={redact.height}
-                        fill={REDACT_FILL}
+                        fill={normalizeOpaqueColor(redact.color)}
                         opacity="1"
                       />
                     {/each}
@@ -1063,7 +1140,7 @@
                       y={redact.y}
                       width={redact.width}
                       height={redact.height}
-                      fill={REDACT_FILL}
+                      fill={redactSvgFill(redact)}
                       fill-opacity="1"
                       opacity="1"
                     />
@@ -1089,7 +1166,7 @@
                 y={el.y}
                 width={el.width}
                 height={el.height}
-                fill={REDACT_FILL}
+                fill={redactSvgFill(el as RedactionElement)}
                 fill-opacity="1"
                 opacity="1"
               />
@@ -1263,7 +1340,7 @@
   <!-- Sleek Fully Responsive & Collapsible Floating Toolbar -->
   <EditorToolbar
     tool={$tool}
-    color={$color}
+    color={activeColor}
     strokeSize={$strokeSize}
     canUndo={$canUndo}
     canRedo={$canRedo}
@@ -1272,15 +1349,20 @@
     showSizes={showSizes}
     sizeControl={sizeControl}
     sizeTool={sizeTool}
+    redactPattern={activeRedactPattern}
+    showRedactPattern={redactMode}
+    showRedactPatterns={showRedactPatterns}
     modKey={modKey}
     onselect={useTool}
     onpickcolor={(c) => { pickColor(c); showColors = false; }}
     onpicksize={(n) => { pickSize(n); showSizes = false; }}
+    onpickredactpattern={(p) => { pickRedactPattern(p); showRedactPatterns = false; }}
     onundo={undo}
     onredo={redo}
-    ontogglecolors={() => { showColors = !showColors; showSizes = false; }}
-    ontogglesizes={() => { showSizes = !showSizes; showColors = false; }}
-    ontogglecollapsed={(v) => { isCollapsed = v; showColors = false; showSizes = false; }}
+    ontogglecolors={() => { showColors = !showColors; showSizes = false; showRedactPatterns = false; }}
+    ontogglesizes={() => { showSizes = !showSizes; showColors = false; showRedactPatterns = false; }}
+    ontoggleredactpatterns={() => { showRedactPatterns = !showRedactPatterns; showColors = false; showSizes = false; }}
+    ontogglecollapsed={(v) => { isCollapsed = v; showColors = false; showSizes = false; showRedactPatterns = false; }}
   />
 
   <!-- Magnifying Eyedropper Loupe -->

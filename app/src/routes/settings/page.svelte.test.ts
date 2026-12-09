@@ -402,3 +402,56 @@ describe("language", () => {
     });
   });
 });
+
+describe("updates section", () => {
+  it("hides the updates row when updater is unsupported (e.g. Microsoft Store MSIX)", async () => {
+    h.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "cmd_get_config") return Promise.resolve({ ...CFG, auto_check_updates: true });
+      if (cmd === "cmd_updater_status") {
+        return Promise.resolve({ supported: false, state: "idle", update: null, error: null, progress: null });
+      }
+      return Promise.resolve(undefined);
+    });
+    render(SettingsPage);
+    await screen.findByRole("button", { name: "Reset to defaults" });
+    expect(screen.queryByRole("button", { name: "Check for updates" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Automatically check for updates" })).not.toBeInTheDocument();
+  });
+
+  it("renders updates controls when supported, toggles auto_check_updates, and checks for updates", async () => {
+    h.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "cmd_get_config") return Promise.resolve({ ...CFG, auto_check_updates: true });
+      if (cmd === "cmd_updater_status") {
+        return Promise.resolve({ supported: true, state: "idle", update: null, error: null, progress: null });
+      }
+      if (cmd === "cmd_check_for_update") {
+        return Promise.resolve({
+          supported: true,
+          state: "available",
+          update: { version: "1.2.1", notes: "Bug fixes" },
+          error: null,
+          progress: null,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    render(SettingsPage);
+
+    const toggle = (await screen.findByRole("checkbox", {
+      name: "Automatically check for updates",
+    })) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    toggle.checked = false;
+    fireEvent.change(toggle);
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("cmd_set_config", {
+        cfg: { ...CFG, auto_check_updates: false },
+      });
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_check_for_update"));
+    expect(await screen.findByRole("button", { name: "Install & restart" })).toBeInTheDocument();
+    expect(screen.getByText("EiSen v1.2.1 is available")).toBeInTheDocument();
+  });
+});

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  emit: vi.fn().mockResolvedValue(undefined),
   hide: vi.fn().mockResolvedValue(undefined),
   show: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (e: { payload: unknown }) => void>(),
@@ -15,6 +16,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
+  emit: h.emit,
   listen: (event: string, cb: (e: { payload: unknown }) => void) => {
     h.listeners.set(event, cb);
     return Promise.resolve(() => h.listeners.delete(event));
@@ -41,6 +43,7 @@ function toolbarBtn(name: string) {
 
 beforeEach(() => {
   h.invoke.mockReset();
+  h.emit.mockClear();
   h.hide.mockClear();
   h.show.mockClear();
   h.listeners.clear();
@@ -439,5 +442,119 @@ describe("overlay selection editing", () => {
     await tick();
     const left = parseFloat((container.querySelector(".crop-frame") as HTMLElement).style.left);
     expect(left).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("multi-monitor overlay synchronization", () => {
+  const twoDisplays = [
+    {
+      id: "disp-0",
+      index: 0,
+      virtualRect: { left: 0, top: 0, width: 1000, height: 800 },
+      scale: 2,
+      cssPerVirtual: 1,
+      pixelsPerVirtual: 2,
+      isPrimary: true,
+    },
+    {
+      id: "disp-1",
+      index: 1,
+      virtualRect: { left: 1000, top: 0, width: 1200, height: 900 },
+      scale: 1,
+      cssPerVirtual: 1,
+      pixelsPerVirtual: 1,
+      isPrimary: false,
+    },
+  ];
+
+  it("projects spanning selections from another overlay and hides duplicate toolbar/badge", async () => {
+    h.invoke.mockResolvedValue(fullscreenSession());
+    const { container } = render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("overlay-selection-sync")).toBe(true));
+
+    // Act as secondary display (disp-1, x >= 1000), while cursor/drag started on disp-0
+    emit("capture-ready", {
+      sessionId: "cap-7",
+      displayIndex: 1,
+      display: twoDisplays[1],
+      allDisplays: twoDisplays,
+      path: "/tmp/eisen-full-1.png",
+      scale: 1,
+      isCursorDisplay: false,
+    });
+    await tick();
+
+    // Secondary non-cursor display does not render the ready hint
+    expect(screen.queryByText(en.overlay.hint)).toBeNull();
+
+    // Receive synced drag spanning [900..1300, 100..300] anchored on disp-1 (drag released on disp-1)
+    emit("overlay-selection-sync", {
+      sessionId: "cap-7",
+      sourceDisplayIndex: 0,
+      start: { x: 900, y: 100 },
+      current: { x: 1300, y: 300 },
+      interaction: "idle",
+      selectionConfirmed: true,
+      anchorDisplayIndex: 1,
+      shiftDown: false,
+      spaceDown: false,
+    });
+    await tick();
+
+    // Frame on disp-1 starts at -100px (clipped at viewport edge), width 400px
+    const frame = container.querySelector(".crop-frame") as HTMLElement;
+    expect(frame).toBeTruthy();
+    expect(frame.style.left).toBe("-100px");
+    expect(frame.style.width).toBe("400px");
+
+    // Top-left corner (900, 100) is on disp-0, so size badge renders ONLY on disp-0 (not disp-1)
+    expect(container.querySelector(".size-badge")).toBeNull();
+    // Anchor is disp-1, so floating toolbar renders here
+    expect(container.querySelector(".floating-toolbar")).toBeTruthy();
+
+    fireEvent.click(toolbarBtn(`${en.overlay.copyToClipboard} (Enter / DblClick)`));
+    await waitFor(() => {
+      expect(h.invoke.mock.calls.some(([cmd]) => cmd === "cmd_commit_region")).toBe(true);
+    });
+    const [, args] = h.invoke.mock.calls.find(([cmd]) => cmd === "cmd_commit_region")!;
+    expect(args.rect).toEqual({ left: 900, top: 100, width: 400, height: 200 });
+    expect(args.sessionId).toBe("cap-7");
+    expect(args.anchorDisplayId).toBe("disp-1");
+  });
+
+  it("broadcasts overlay-selection-sync when dragging from display 0 across to display 1", async () => {
+    const { container } = render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("capture-ready")).toBe(true));
+
+    emit("capture-ready", {
+      sessionId: "cap-8",
+      displayIndex: 0,
+      display: twoDisplays[0],
+      allDisplays: twoDisplays,
+      path: "/tmp/eisen-full-0.png",
+      scale: 2,
+      isCursorDisplay: true,
+    });
+    await tick();
+
+    const viewport = container.querySelector(".overlay-viewport")!;
+    fireEvent.pointerDown(viewport, { button: 0, clientX: 850, clientY: 100 });
+    fireEvent.pointerMove(viewport, { clientX: 1150, clientY: 250 });
+    fireEvent.pointerUp(viewport, { button: 0, clientX: 1150, clientY: 250 });
+    await tick();
+
+    // Size badge shows mixed-DPI output at 2x scale: (300*2) x (150*2) = 600 x 300 px
+    expect(screen.getByText("600 × 300 px")).toBeTruthy();
+    // Drag ended at virtual x=1150 (on disp-1), so toolbar moves to disp-1 and is hidden on disp-0
+    expect(container.querySelector(".floating-toolbar")).toBeNull();
+    expect(h.emit).toHaveBeenCalledWith(
+      "overlay-selection-sync",
+      expect.objectContaining({
+        sessionId: "cap-8",
+        sourceDisplayIndex: 0,
+        anchorDisplayIndex: 1,
+        selectionConfirmed: true,
+      }),
+    );
   });
 });

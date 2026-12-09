@@ -1,5 +1,4 @@
 import {
-  REDACT_FILL,
   TEXT_FONT_FAMILY,
   TEXT_FONT_WEIGHT,
   textContentMaxWidth,
@@ -8,6 +7,7 @@ import {
   type Element,
   type Rect,
 } from "./elements";
+import { paintRedactionPattern } from "./redact";
 
 /** Nodes stripped from the cloned SVG before export rasterization.
  *  `.blur-group` marks live blur layers: they cannot survive Blob
@@ -289,13 +289,19 @@ export function paintRedaction(
   const top = Math.floor(el.y * scale);
   const right = Math.ceil((el.x + el.width) * scale);
   const bottom = Math.ceil((el.y + el.height) * scale);
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-  ctx.filter = "none";
-  ctx.fillStyle = REDACT_FILL;
-  ctx.fillRect(left, top, right - left, bottom - top);
-  ctx.restore();
+  paintRedactionPattern(
+    ctx,
+    {
+      left,
+      top,
+      width: right - left,
+      height: bottom - top,
+    },
+    el.color,
+    el.redactPattern ?? "solid",
+    el.id,
+    scale,
+  );
 }
 
 export interface AnnotatedPngSource {

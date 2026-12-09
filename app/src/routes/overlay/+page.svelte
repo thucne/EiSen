@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { Copy, Download, Edit3, ScanText, X } from "@lucide/svelte";
   import Toast from "$lib/components/Toast.svelte";
@@ -9,11 +9,18 @@
   import { showFeedback, type CaptureSession, type SaveResult } from "$lib/api";
 
   import {
-    computeToolbarPosition,
+    clampVirtualShift,
+    computeAnchorToolbarPosition,
+    computeOutputPixelSize,
+    intersectRect,
+    localToVirtual,
     oppositeCorner,
+    resolveAnchorDisplayIndex,
+    resolveBadgeDisplayIndex,
     selectionRect,
-    shiftRect,
+    virtualToLocalRect,
     type Corner,
+    type OverlayDisplay,
     type Point,
     type Rect,
   } from "$lib/overlay/geometry";
@@ -25,47 +32,177 @@
 
   type Interaction = "idle" | "drawing" | "moving" | "resizing";
 
-  function readCaptureReady(payload: unknown): { path: string; scale: number } | null {
+  interface ParsedCaptureReady {
+    sessionId: string | null;
+    displayIndex: number;
+    display: OverlayDisplay | null;
+    allDisplays: OverlayDisplay[];
+    path: string;
+    scale: number;
+    isCursorDisplay: boolean;
+  }
+
+  interface SelectionSyncPayload {
+    sessionId: string | null;
+    sourceDisplayIndex: number;
+    start: Point;
+    current: Point;
+    interaction: Interaction;
+    selectionConfirmed: boolean;
+    anchorDisplayIndex: number;
+    shiftDown: boolean;
+    spaceDown: boolean;
+  }
+
+  function viewport(): { width: number; height: number } {
+    return {
+      width: typeof window !== "undefined" ? window.innerWidth : 1920,
+      height: typeof window !== "undefined" ? window.innerHeight : 1080,
+    };
+  }
+
+  function readDisplayInfo(raw: unknown): OverlayDisplay | null {
+    if (!raw || typeof raw !== "object") return null;
+    const d = raw as Record<string, unknown>;
+    const vr = d.virtualRect as Record<string, unknown> | undefined;
+    if (!vr || typeof d.id !== "string" || typeof d.index !== "number") return null;
+    if (
+      typeof vr.left !== "number" ||
+      typeof vr.top !== "number" ||
+      typeof vr.width !== "number" ||
+      typeof vr.height !== "number"
+    ) {
+      return null;
+    }
+    const scale = typeof d.scale === "number" && Number.isFinite(d.scale) && d.scale > 0 ? d.scale : 1;
+    const cssPerVirtual =
+      typeof d.cssPerVirtual === "number" && Number.isFinite(d.cssPerVirtual) && d.cssPerVirtual > 0
+        ? d.cssPerVirtual
+        : 1;
+    const pixelsPerVirtual =
+      typeof d.pixelsPerVirtual === "number" && Number.isFinite(d.pixelsPerVirtual) && d.pixelsPerVirtual > 0
+        ? d.pixelsPerVirtual
+        : scale;
+    return {
+      id: d.id,
+      index: d.index,
+      virtualRect: { left: vr.left, top: vr.top, width: vr.width, height: vr.height },
+      scale,
+      cssPerVirtual,
+      pixelsPerVirtual,
+      isPrimary: Boolean(d.isPrimary),
+    };
+  }
+
+  function readCaptureReady(payload: unknown): ParsedCaptureReady | null {
     if (typeof payload === "string" && payload.length > 0) {
-      return { path: payload, scale: 1 };
+      return {
+        sessionId: null,
+        displayIndex: 0,
+        display: null,
+        allDisplays: [],
+        path: payload,
+        scale: 1,
+        isCursorDisplay: true,
+      };
     }
     if (!payload || typeof payload !== "object") return null;
-    const record = payload as { path?: unknown; scale?: unknown };
+    const record = payload as Record<string, unknown>;
     if (typeof record.path !== "string" || record.path.length === 0) return null;
     const scale =
       typeof record.scale === "number" && Number.isFinite(record.scale) && record.scale > 0
         ? record.scale
         : 1;
-    return { path: record.path, scale };
+    const parsedDisplays = Array.isArray(record.allDisplays)
+      ? record.allDisplays.map(readDisplayInfo).filter((d): d is OverlayDisplay => d !== null)
+      : [];
+    const display = readDisplayInfo(record.display);
+    const displayIndex =
+      typeof record.displayIndex === "number" && Number.isInteger(record.displayIndex)
+        ? record.displayIndex
+        : 0;
+    const sessionId = typeof record.sessionId === "string" ? record.sessionId : null;
+    const isCursorDisplay =
+      typeof record.isCursorDisplay === "boolean" ? record.isCursorDisplay : true;
+    return {
+      sessionId,
+      displayIndex,
+      display,
+      allDisplays: parsedDisplays,
+      path: record.path,
+      scale,
+      isCursorDisplay,
+    };
   }
 
+  let viewportEl = $state<HTMLElement | null>(null);
   let imageSrc = $state<string | null>(null);
   let showHint = $state(false);
   let captureScale = $state(1);
+  let sessionId = $state<string | null>(null);
+  let displayIndex = $state(0);
+  let allDisplays = $state<OverlayDisplay[]>([]);
+  let isCursorDisplay = $state(true);
+  let anchorDisplayIndex = $state(0);
   let interaction = $state<Interaction>("idle");
   let resizeAnchor = $state<Point | null>(null);
   let selectionConfirmed = $state(false);
+  /** Selection endpoints in Virtual Desktop coordinates. */
   let start = $state<Point>({ x: 0, y: 0 });
   let current = $state<Point>({ x: 0, y: 0 });
+  /** Last pointer position in this overlay window's local CSS coordinates. */
   let lastPointer = $state<Point>({ x: 0, y: 0 });
   let shiftDown = $state(false);
   let spaceDown = $state(false);
+  let syncRafId: number | null = null;
+
+  const currentDisplay = $derived.by<OverlayDisplay>(() => {
+    if (allDisplays[displayIndex]) return allDisplays[displayIndex];
+    const vp = viewport();
+    const scale = Number.isFinite(captureScale) && captureScale > 0 ? captureScale : 1;
+    return {
+      id: "0",
+      index: 0,
+      virtualRect: { left: 0, top: 0, width: vp.width, height: vp.height },
+      scale,
+      cssPerVirtual: 1,
+      pixelsPerVirtual: scale,
+      isPrimary: true,
+    };
+  });
+
+  const displayList = $derived(allDisplays.length > 0 ? allDisplays : [currentDisplay]);
 
   const aspectLock = $derived(
     shiftDown && (interaction === "drawing" || interaction === "resizing"),
   );
 
-  const activeRect = $derived.by(() => {
+  const activeVirtualRect = $derived.by(() => {
     if (interaction === "idle" && !selectionConfirmed) return null;
     return selectionRect(start, current, aspectLock);
   });
 
+  const localSlice = $derived.by(() => {
+    if (!activeVirtualRect) return null;
+    const inter = intersectRect(activeVirtualRect, currentDisplay.virtualRect);
+    return inter ? virtualToLocalRect(inter, currentDisplay) : null;
+  });
+
+  const localFrameRect = $derived.by(() => {
+    if (!activeVirtualRect || !localSlice) return null;
+    return virtualToLocalRect(activeVirtualRect, currentDisplay);
+  });
+
   const sizeLabel = $derived.by(() => {
-    if (!activeRect) return "";
-    const scale =
-      Number.isFinite(captureScale) && captureScale > 0 ? captureScale : 1;
-    const px = (logical: number) => Math.max(0, Math.round(logical * scale));
-    return `${px(activeRect.width)} × ${px(activeRect.height)} px`;
+    if (!activeVirtualRect) return "";
+    const px = computeOutputPixelSize(activeVirtualRect, displayList, captureScale);
+    return `${px.width} × ${px.height} px`;
+  });
+
+  const showSizeBadge = $derived.by(() => {
+    if (!activeVirtualRect || !localSlice) return false;
+    if (displayList.length <= 1) return true;
+    return resolveBadgeDisplayIndex(activeVirtualRect, displayList, anchorDisplayIndex) === displayIndex;
   });
 
   let t = $derived($i18n);
@@ -87,29 +224,70 @@
   }
 
   const tooltipPos = $derived.by(() => {
-    if (!activeRect) return { x: 0, y: 0 };
+    if (!localSlice) return { x: 0, y: 0 };
     return {
-      x: Math.max(10, activeRect.left),
-      y: Math.max(10, activeRect.top - 28),
+      x: Math.max(10, localSlice.left),
+      y: Math.max(10, localSlice.top - 28),
     };
   });
 
   let toolbarEl = $state<HTMLElement | null>(null);
   let toolbarWidth = $state(320);
 
-  const toolbarPos = $derived.by(() => {
-    if (!activeRect) return { x: 0, y: 0, inside: false };
-    const viewport = {
-      width: typeof window !== "undefined" ? window.innerWidth : 1920,
-      height: typeof window !== "undefined" ? window.innerHeight : 1080,
-    };
-    return computeToolbarPosition(activeRect, viewport, toolbarWidth);
+  const showToolbar = $derived.by(() => {
+    if (!activeVirtualRect || !(selectionConfirmed || activeVirtualRect.width > 20)) return false;
+    if (displayList.length <= 1) return true;
+    return displayIndex === anchorDisplayIndex;
   });
 
+  const toolbarPos = $derived.by(() => {
+    if (!activeVirtualRect) return { x: 0, y: 0, inside: false };
+    return computeAnchorToolbarPosition(activeVirtualRect, currentDisplay, toolbarWidth);
+  });
+
+  function cancelPendingSyncRaf() {
+    if (syncRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(syncRafId);
+      syncRafId = null;
+    }
+  }
+
+  function emitSyncNow() {
+    cancelPendingSyncRaf();
+    if (allDisplays.length <= 1) return;
+    const payload: SelectionSyncPayload = {
+      sessionId,
+      sourceDisplayIndex: displayIndex,
+      start: { ...start },
+      current: { ...current },
+      interaction,
+      selectionConfirmed,
+      anchorDisplayIndex,
+      shiftDown,
+      spaceDown,
+    };
+    Promise.resolve(emit("overlay-selection-sync", payload)).catch(() => {});
+  }
+
+  function scheduleSync() {
+    if (allDisplays.length <= 1) return;
+    if (typeof requestAnimationFrame !== "function") {
+      emitSyncNow();
+      return;
+    }
+    if (syncRafId !== null) return;
+    syncRafId = requestAnimationFrame(() => {
+      syncRafId = null;
+      emitSyncNow();
+    });
+  }
+
   async function hideOverlay() {
+    cancelPendingSyncRaf();
     imageSrc = null;
     committed = null;
     sourcePath = null;
+    sessionId = null;
     selectionConfirmed = false;
     interaction = "idle";
     resizeAnchor = null;
@@ -140,9 +318,16 @@
     const version = captureVersion;
     pending = true;
     try {
+      const anchorDisplayId =
+        allDisplays[anchorDisplayIndex]?.id ??
+        (allDisplays.length > 0 ? currentDisplay.id : undefined);
       const session = committed ?? await invoke<CaptureSession>("cmd_commit_region", {
-        rect, openEditor: false, holdEditor: target === "editor",
+        rect,
+        openEditor: false,
+        holdEditor: target === "editor",
         ...(sourcePath ? { sourcePath } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(sessionId && anchorDisplayId ? { anchorDisplayId } : {}),
       });
       if (version !== captureVersion) return;
       committed = session;
@@ -175,6 +360,7 @@
         imageSrc = null;
         committed = null;
         sourcePath = null;
+        sessionId = null;
         selectionConfirmed = false;
         interaction = "idle";
       }
@@ -204,30 +390,25 @@
     }
   }
 
-  function viewport() {
-    return {
-      width: typeof window !== "undefined" ? window.innerWidth : 1920,
-      height: typeof window !== "undefined" ? window.innerHeight : 1080,
-    };
-  }
-
-  function panBy(dx: number, dy: number) {
+  function panBy(dxVirtual: number, dyVirtual: number) {
     const r = selectionRect(start, current, false);
-    const next = shiftRect(r, dx, dy, viewport());
+    const next = clampVirtualShift(r, dxVirtual, dyVirtual, displayList);
     start = { x: next.left, y: next.top };
     current = { x: next.left + next.width, y: next.top + next.height };
   }
 
   function beginResize(e: PointerEvent, corner: Corner) {
-    if (e.button !== 0 || !activeRect || pending || committed) return;
+    if (e.button !== 0 || !activeVirtualRect || pending || committed) return;
     e.stopPropagation();
     e.preventDefault();
-    resizeAnchor = oppositeCorner(activeRect, corner);
+    resizeAnchor = oppositeCorner(activeVirtualRect, corner);
     start = resizeAnchor;
-    current = { x: e.clientX, y: e.clientY };
+    current = localToVirtual({ x: e.clientX, y: e.clientY }, currentDisplay);
     interaction = "resizing";
     selectionConfirmed = true;
     lastPointer = { x: e.clientX, y: e.clientY };
+    viewportEl?.setPointerCapture?.(e.pointerId);
+    emitSyncNow();
   }
 
   function beginMove(e: PointerEvent) {
@@ -236,6 +417,8 @@
     e.preventDefault();
     interaction = "moving";
     lastPointer = { x: e.clientX, y: e.clientY };
+    viewportEl?.setPointerCapture?.(e.pointerId);
+    emitSyncNow();
   }
 
   function onPointerDown(e: PointerEvent) {
@@ -253,32 +436,44 @@
     }
     if (committed || (e.target as HTMLElement).closest(".floating-toolbar")) return;
 
+    const virtualPt = localToVirtual({ x: e.clientX, y: e.clientY }, currentDisplay);
     interaction = "drawing";
     selectionConfirmed = false;
-    start = { x: e.clientX, y: e.clientY };
-    current = { x: e.clientX, y: e.clientY };
+    anchorDisplayIndex = displayIndex;
+    start = virtualPt;
+    current = virtualPt;
     lastPointer = { x: e.clientX, y: e.clientY };
     shiftDown = e.shiftKey;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    emitSyncNow();
   }
 
   function onPointerMove(e: PointerEvent) {
     if (interaction === "idle") return;
     shiftDown = e.shiftKey;
-    const dx = e.clientX - lastPointer.x;
-    const dy = e.clientY - lastPointer.y;
+    const k = currentDisplay.cssPerVirtual > 0 ? currentDisplay.cssPerVirtual : 1;
+    const dxVirtual = (e.clientX - lastPointer.x) / k;
+    const dyVirtual = (e.clientY - lastPointer.y) / k;
     if (interaction === "moving" || spaceDown) {
-      panBy(dx, dy);
+      panBy(dxVirtual, dyVirtual);
     } else {
-      current = { x: e.clientX, y: e.clientY };
+      current = localToVirtual({ x: e.clientX, y: e.clientY }, currentDisplay);
     }
     lastPointer = { x: e.clientX, y: e.clientY };
+    scheduleSync();
   }
 
-  function onPointerUp() {
+  function onPointerUp(e: PointerEvent) {
     if (interaction === "idle") return;
     const wasDrawing = interaction === "drawing";
     const wasResizing = interaction === "resizing";
+    const wasMoving = interaction === "moving";
+    const endPtLocal =
+      Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX !== 0 || e.clientY !== 0)
+        ? { x: e.clientX, y: e.clientY }
+        : lastPointer;
+    const endVirtual = localToVirtual(endPtLocal, currentDisplay);
+
     if (wasDrawing || wasResizing) {
       const rect = selectionRect(start, current, aspectLock);
       start = { x: rect.left, y: rect.top };
@@ -286,15 +481,20 @@
     }
     interaction = "idle";
     spaceDown = false;
-    if (!wasDrawing) return;
     const rect = selectionRect(start, current, false);
-    if (rect.width >= MIN_SELECTION_PX && rect.height >= MIN_SELECTION_PX) {
-      selectionConfirmed = true;
-    } else {
-      selectionConfirmed = false;
-      start = { x: 0, y: 0 };
-      current = { x: 0, y: 0 };
+    if (wasDrawing) {
+      if (rect.width >= MIN_SELECTION_PX && rect.height >= MIN_SELECTION_PX) {
+        selectionConfirmed = true;
+        anchorDisplayIndex = resolveAnchorDisplayIndex(endVirtual, rect, displayList, displayIndex);
+      } else {
+        selectionConfirmed = false;
+        start = { x: 0, y: 0 };
+        current = { x: 0, y: 0 };
+      }
+    } else if (wasResizing || wasMoving) {
+      anchorDisplayIndex = resolveAnchorDisplayIndex(endVirtual, rect, displayList, displayIndex);
     }
+    emitSyncNow();
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -307,10 +507,12 @@
     if (e.key === " " && interaction === "drawing") {
       e.preventDefault();
       spaceDown = true;
+      emitSyncNow();
       return;
     }
     if (selectionConfirmed && !committed && e.key.startsWith("Arrow")) {
-      const step = e.shiftKey ? 10 : 1;
+      const k = currentDisplay.cssPerVirtual > 0 ? currentDisplay.cssPerVirtual : 1;
+      const step = (e.shiftKey ? 10 : 1) / k;
       const d =
         e.key === "ArrowLeft" ? { x: -step, y: 0 } :
         e.key === "ArrowRight" ? { x: step, y: 0 } :
@@ -319,26 +521,29 @@
       if (d) {
         e.preventDefault();
         panBy(d.x, d.y);
+        const rect = selectionRect(start, current, false);
+        anchorDisplayIndex = resolveAnchorDisplayIndex(null, rect, displayList, anchorDisplayIndex);
+        emitSyncNow();
         return;
       }
     }
     if (e.key === "Shift") {
       shiftDown = true;
     }
-    if (activeRect && (selectionConfirmed || activeRect.width >= 10)) {
+    if (activeVirtualRect && (selectionConfirmed || activeVirtualRect.width >= 10)) {
       const key = e.key.toLowerCase();
       if (key === "enter" || key === "c") {
         e.preventDefault();
-        void commit(activeRect, "copy");
+        void commit(activeVirtualRect, "copy");
       } else if (key === "s") {
         e.preventDefault();
-        void commit(activeRect, "save");
+        void commit(activeVirtualRect, "save");
       } else if (key === "e") {
         e.preventDefault();
-        void commit(activeRect, "editor");
+        void commit(activeVirtualRect, "editor");
       } else if (key === "o") {
         e.preventDefault();
-        void commit(activeRect, "ocr");
+        void commit(activeVirtualRect, "ocr");
       }
     }
   }
@@ -350,77 +555,129 @@
 
   onMount(() => {
     let disposed = false;
-    let unlisten: UnlistenFn | null = null;
-    let unlistenFull: UnlistenFn | null = null;
-    let unlistenRegion: UnlistenFn | null = null;
-    let unlistenCancel: UnlistenFn | null = null;
+    let unsubs: UnlistenFn[] = [];
 
     void initLang();
 
-    void listen("capture-ready", (event) => {
-      const ready = readCaptureReady(event.payload);
-      if (!ready) return;
-      captureVersion += 1;
-      sourcePath = ready.path;
-      pending = false;
-      committed = null;
-      captureReadyAt = performance.now();
-      loggedFirstPointer = false;
-      logOverlayTiming("capture-ready listener");
-      captureScale = ready.scale;
-      imageSrc = convertFileSrc(ready.path);
-      showHint = takeHintShowing();
-      interaction = "idle";
-      resizeAnchor = null;
-      selectionConfirmed = false;
-      start = { x: 0, y: 0 };
-      current = { x: 0, y: 0 };
-      toast = null;
-    }).then((un) => {
-      if (disposed) un();
-      else unlisten = un;
-    });
+    void Promise.all([
+      listen("capture-ready", (event) => {
+        const ready = readCaptureReady(event.payload);
+        if (!ready) return;
+        cancelPendingSyncRaf();
+        captureVersion += 1;
+        sourcePath = ready.path;
+        sessionId = ready.sessionId;
+        displayIndex = ready.displayIndex;
+        allDisplays = ready.allDisplays.length > 0
+          ? ready.allDisplays
+          : [
+              {
+                id: String(ready.displayIndex),
+                index: ready.displayIndex,
+                virtualRect: { left: 0, top: 0, width: viewport().width, height: viewport().height },
+                scale: ready.scale,
+                cssPerVirtual: 1,
+                pixelsPerVirtual: ready.scale,
+                isPrimary: ready.displayIndex === 0,
+              },
+            ];
+        isCursorDisplay = ready.isCursorDisplay;
+        anchorDisplayIndex = ready.displayIndex;
+        pending = false;
+        committed = null;
+        captureReadyAt = performance.now();
+        loggedFirstPointer = false;
+        logOverlayTiming("capture-ready listener");
+        captureScale = ready.scale;
+        imageSrc = convertFileSrc(ready.path);
+        showHint = ready.isCursorDisplay ? takeHintShowing() : false;
+        interaction = "idle";
+        resizeAnchor = null;
+        selectionConfirmed = false;
+        start = { x: 0, y: 0 };
+        current = { x: 0, y: 0 };
+        toast = null;
+      }),
 
-    // Fullscreen capture (Ctrl+Shift+3): auto-select the entire viewport and
-    // show the toolbar immediately — no manual drag needed.
-    void listen<null>("fullscreen-ready", () => {
-      start = { x: 0, y: 0 };
-      current = { x: window.innerWidth, y: window.innerHeight };
-      interaction = "idle";
-      selectionConfirmed = true;
-    }).then((un) => {
-      if (disposed) un();
-      else unlistenFull = un;
-    });
+      listen<unknown>("fullscreen-ready", ({ payload }) => {
+        const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : null;
+        if (rec && typeof rec.sessionId === "string" && sessionId && rec.sessionId !== sessionId) {
+          return;
+        }
+        const rect =
+          rec && rec.rect && typeof rec.rect === "object"
+            ? (rec.rect as Rect)
+            : currentDisplay.virtualRect;
+        start = { x: rect.left, y: rect.top };
+        current = { x: rect.left + rect.width, y: rect.top + rect.height };
+        interaction = "idle";
+        selectionConfirmed = true;
+        if (rec && typeof rec.anchorDisplayIndex === "number") {
+          anchorDisplayIndex = rec.anchorDisplayIndex;
+        } else {
+          anchorDisplayIndex = displayIndex;
+        }
+      }),
 
-    // Repeat capture: select the previous region again, so Enter copies it.
-    void listen<{ left: number; top: number; width: number; height: number }>("region-ready", (event) => {
-      const { left, top, width, height } = event.payload;
-      start = { x: left, y: top };
-      current = { x: left + width, y: top + height };
-      interaction = "idle";
-      selectionConfirmed = true;
-    }).then((un) => {
-      if (disposed) un();
-      else unlistenRegion = un;
-    });
+      listen<unknown>("region-ready", ({ payload }) => {
+        if (!payload || typeof payload !== "object") return;
+        const rec = payload as Record<string, unknown>;
+        if (typeof rec.sessionId === "string" && sessionId && rec.sessionId !== sessionId) {
+          return;
+        }
+        const rect =
+          rec.rect && typeof rec.rect === "object"
+            ? (rec.rect as Rect)
+            : (payload as Rect);
+        if (
+          typeof rect.left !== "number" ||
+          typeof rect.top !== "number" ||
+          typeof rect.width !== "number" ||
+          typeof rect.height !== "number"
+        ) {
+          return;
+        }
+        start = { x: rect.left, y: rect.top };
+        current = { x: rect.left + rect.width, y: rect.top + rect.height };
+        interaction = "idle";
+        selectionConfirmed = true;
+        if (typeof rec.anchorDisplayIndex === "number") {
+          anchorDisplayIndex = rec.anchorDisplayIndex;
+        } else {
+          anchorDisplayIndex = resolveAnchorDisplayIndex(null, rect, displayList, displayIndex);
+        }
+      }),
 
-    // A capture trigger arrived while this overlay was open.
-    void listen<string | null>("capture-cancel", ({ payload }) => {
-      if (payload == null || payload === sourcePath || payload === committed?.path) {
-        void cancelCapture();
+      listen<SelectionSyncPayload>("overlay-selection-sync", ({ payload }) => {
+        if (!payload || typeof payload !== "object") return;
+        if (payload.sessionId !== sessionId || payload.sourceDisplayIndex === displayIndex) return;
+        start = payload.start;
+        current = payload.current;
+        interaction = payload.interaction;
+        selectionConfirmed = payload.selectionConfirmed;
+        anchorDisplayIndex = payload.anchorDisplayIndex;
+        shiftDown = payload.shiftDown;
+        spaceDown = payload.spaceDown;
+      }),
+
+      listen<string | null>("capture-cancel", ({ payload }) => {
+        if (payload == null || payload === sourcePath || payload === committed?.path) {
+          void cancelCapture();
+        }
+      }),
+    ]).then((resolved) => {
+      if (disposed) {
+        resolved.forEach((un) => un());
+        return;
       }
-    }).then((un) => {
-      if (disposed) un();
-      else unlistenCancel = un;
+      unsubs = resolved;
+      Promise.resolve(invoke("cmd_overlay_mounted")).catch(() => {});
     });
 
     return () => {
       disposed = true;
-      unlisten?.();
-      unlistenFull?.();
-      unlistenRegion?.();
-      unlistenCancel?.();
+      cancelPendingSyncRaf();
+      unsubs.forEach((un) => un());
     };
   });
 </script>
@@ -429,6 +686,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  bind:this={viewportEl}
   class="overlay-viewport"
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
@@ -438,7 +696,7 @@
     void cancelCapture();
   }}
 >
-  <!-- Single Full Screen Captured Image -->
+  <!-- Single Full Screen Captured Image for this monitor -->
   {#if imageSrc}
     <img
       class="full-screen-img"
@@ -457,120 +715,125 @@
   {/if}
 
   <!-- The dim alone says the screen is frozen and ready for a drag. -->
-  {#if imageSrc && !activeRect}
+  {#if imageSrc && !activeVirtualRect}
     <div class="ready-dim"></div>
   {/if}
 
-  <!-- Usage hint for the first captures only -->
-  {#if imageSrc && showHint && !activeRect}
+  <!-- Usage hint for the first captures only, shown on the cursor display -->
+  {#if imageSrc && showHint && isCursorDisplay && !activeVirtualRect}
     <div class="capture-hint">
       <span>{t.overlay.hint}</span>
     </div>
   {/if}
 
   <!-- Dimming mask overlay around selection cutout -->
-  {#if activeRect}
+  {#if activeVirtualRect && localSlice && localFrameRect}
     <!-- Top Dimmer -->
-    <div class="dimmer-box" style="top:0;left:0;width:100vw;height:{activeRect.top}px"></div>
+    <div class="dimmer-box" style="top:0;left:0;width:100vw;height:{localSlice.top}px"></div>
     <!-- Bottom Dimmer -->
-    <div class="dimmer-box" style="top:{activeRect.top + activeRect.height}px;left:0;width:100vw;bottom:0"></div>
+    <div class="dimmer-box" style="top:{localSlice.top + localSlice.height}px;left:0;width:100vw;bottom:0"></div>
     <!-- Left Dimmer -->
-    <div class="dimmer-box" style="top:{activeRect.top}px;left:0;width:{activeRect.left}px;height:{activeRect.height}px"></div>
+    <div class="dimmer-box" style="top:{localSlice.top}px;left:0;width:{localSlice.left}px;height:{localSlice.height}px"></div>
     <!-- Right Dimmer -->
-    <div class="dimmer-box" style="top:{activeRect.top}px;left:{activeRect.left + activeRect.width}px;right:0;height:{activeRect.height}px"></div>
+    <div class="dimmer-box" style="top:{localSlice.top}px;left:{localSlice.left + localSlice.width}px;right:0;height:{localSlice.height}px"></div>
 
-    <!-- Clear Crop Selection Frame & Handles -->
+    <!-- Clear Crop Selection Frame & Handles (clipped cleanly at viewport edge) -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="crop-frame"
-      style="left:{activeRect.left}px;top:{activeRect.top}px;width:{activeRect.width}px;height:{activeRect.height}px"
+      style="left:{localFrameRect.left}px;top:{localFrameRect.top}px;width:{localFrameRect.width}px;height:{localFrameRect.height}px"
       onpointerdown={beginMove}
-      ondblclick={() => commit(activeRect, "copy")}
+      ondblclick={() => commit(activeVirtualRect, "copy")}
     >
       <div class="handle nw" onpointerdown={(e) => beginResize(e, "nw")}></div>
       <div class="handle ne" onpointerdown={(e) => beginResize(e, "ne")}></div>
       <div class="handle sw" onpointerdown={(e) => beginResize(e, "sw")}></div>
       <div class="handle se" onpointerdown={(e) => beginResize(e, "se")}></div>
     </div>
+  {:else if activeVirtualRect}
+    <!-- Selection lies entirely on other display(s): keep this display dimmed -->
+    <div class="dimmer-box" style="inset:0"></div>
+  {/if}
 
-    <!-- Dimension Tooltip Badge -->
+  <!-- Dimension Tooltip Badge (rendered on one display only) -->
+  {#if activeVirtualRect && showSizeBadge}
     <div
       class="size-badge"
       style="left:{tooltipPos.x}px;top:{tooltipPos.y}px"
     >
       {sizeLabel}
     </div>
+  {/if}
 
-    <!-- Attached Floating Action Toolbar -->
-    {#if selectionConfirmed || activeRect.width > 20}
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div
-        bind:this={toolbarEl}
-        class="floating-toolbar animate-slide"
-        class:toolbar-inside={toolbarPos.inside}
-        style="left:{toolbarPos.x}px;top:{toolbarPos.y}px"
-        onpointerdown={(e) => e.stopPropagation()}
+  <!-- Attached Floating Action Toolbar (rendered on anchor display only) -->
+  {#if activeVirtualRect && showToolbar}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      bind:this={toolbarEl}
+      class="floating-toolbar animate-slide"
+      class:toolbar-inside={toolbarPos.inside}
+      style="left:{toolbarPos.x}px;top:{toolbarPos.y}px"
+      onpointerdown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        class="action-btn danger"
+        data-tip={`${t.actions.cancel} (Esc)`}
+        aria-label={`${t.actions.cancel} (Esc)`}
+        disabled={pending}
+        onclick={cancelCapture}
       >
-        <button
-          type="button"
-          class="action-btn danger"
-          data-tip={`${t.actions.cancel} (Esc)`}
-          aria-label={`${t.actions.cancel} (Esc)`}
-          disabled={pending}
-          onclick={cancelCapture}
-        >
-          <X size={15} />
-        </button>
+        <X size={15} />
+      </button>
 
-        <div class="divider"></div>
+      <div class="divider"></div>
 
-        <button
-          type="button"
-          class="action-btn"
-          data-tip={`${t.actions.extractText} (O)`}
-          aria-label={`${t.actions.extractText} (O)`}
-          disabled={pending}
-          onclick={() => commit(activeRect, "ocr")}
-        >
-          <ScanText size={15} />
-        </button>
+      <button
+        type="button"
+        class="action-btn"
+        data-tip={`${t.actions.extractText} (O)`}
+        aria-label={`${t.actions.extractText} (O)`}
+        disabled={pending}
+        onclick={() => commit(activeVirtualRect, "ocr")}
+      >
+        <ScanText size={15} />
+      </button>
 
-        <button
-          type="button"
-          class="action-btn"
-          data-tip={`${t.actions.saveFile} (S)`}
-          aria-label={`${t.actions.saveFile} (S)`}
-          disabled={pending}
-          onclick={() => commit(activeRect, "save")}
-        >
-          <Download size={15} />
-        </button>
+      <button
+        type="button"
+        class="action-btn"
+        data-tip={`${t.actions.saveFile} (S)`}
+        aria-label={`${t.actions.saveFile} (S)`}
+        disabled={pending}
+        onclick={() => commit(activeVirtualRect, "save")}
+      >
+        <Download size={15} />
+      </button>
 
-        <button
-          type="button"
-          class="action-btn"
-          data-tip={t.overlay.openEditor}
-          aria-label={t.overlay.openEditor}
-          disabled={pending}
-          onclick={() => commit(activeRect, "editor")}
-        >
-          <Edit3 size={15} />
-          <span>{t.actions.edit}</span>
-        </button>
+      <button
+        type="button"
+        class="action-btn"
+        data-tip={t.overlay.openEditor}
+        aria-label={t.overlay.openEditor}
+        disabled={pending}
+        onclick={() => commit(activeVirtualRect, "editor")}
+      >
+        <Edit3 size={15} />
+        <span>{t.actions.edit}</span>
+      </button>
 
-        <button
-          type="button"
-          class="action-btn primary"
-          data-tip={`${t.overlay.copyToClipboard} (Enter / DblClick)`}
-          aria-label={`${t.overlay.copyToClipboard} (Enter / DblClick)`}
-          disabled={pending}
-          onclick={() => commit(activeRect, "copy")}
-        >
-          <Copy size={15} />
-          <span>{t.actions.copy}</span>
-        </button>
-      </div>
-    {/if}
+      <button
+        type="button"
+        class="action-btn primary"
+        data-tip={`${t.overlay.copyToClipboard} (Enter / DblClick)`}
+        aria-label={`${t.overlay.copyToClipboard} (Enter / DblClick)`}
+        disabled={pending}
+        onclick={() => commit(activeVirtualRect, "copy")}
+      >
+        <Copy size={15} />
+        <span>{t.actions.copy}</span>
+      </button>
+    </div>
   {/if}
 
   {#if toast}
@@ -596,7 +859,7 @@
     width: 100vw;
     height: 100vh;
     cursor: crosshair;
-    overflow: visible;
+    overflow: hidden;
   }
 
   .ready-dim {

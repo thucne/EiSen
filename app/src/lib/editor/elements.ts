@@ -1,3 +1,11 @@
+import {
+  DEFAULT_REDACT_FILL,
+  REDACT_PATTERNS,
+  type RedactPattern,
+} from "./redact";
+
+export { REDACT_PATTERNS, type RedactPattern };
+
 export type Tool =
   | "select"
   | "text"
@@ -16,8 +24,8 @@ export type Tool =
 
 export type DrawTool = Exclude<Tool, "select" | "crop" | "eraser" | "eyedropper">;
 
-/** Fixed and opaque so a palette choice can never leave a redaction see-through. */
-export const REDACT_FILL = "#000000";
+/** Default opaque fill so a redaction starts solid black and never turns see-through. */
+export const REDACT_FILL = DEFAULT_REDACT_FILL;
 
 export function rgbToHex(r: number, g: number, b: number): string {
   const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0").toUpperCase();
@@ -78,6 +86,7 @@ export interface ShapeElement extends BaseElement {
   y: number;
   width: number;
   height: number;
+  redactPattern?: RedactPattern;
 }
 
 export interface PenElement extends BaseElement {
@@ -348,6 +357,7 @@ export function createElement(
   size: number,
   stepNumber = 1,
   width?: number,
+  redactPattern?: RedactPattern,
 ): Element {
   const id = newId();
   switch (kind) {
@@ -377,6 +387,16 @@ export function createElement(
     case "ellipse":
     case "rectangle":
     case "blur":
+      return {
+        id,
+        kind,
+        x: start.x,
+        y: start.y,
+        width: 0,
+        height: 0,
+        color,
+        size,
+      };
     case "redact":
       return {
         id,
@@ -387,6 +407,7 @@ export function createElement(
         height: 0,
         color,
         size,
+        redactPattern: redactPattern ?? "solid",
       };
     case "pen":
     case "penArrow":

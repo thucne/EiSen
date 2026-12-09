@@ -81,7 +81,11 @@ if [[ ! -d app/node_modules ]]; then
   npm ci --prefix app
 fi
 
-npm --prefix app run tauri -- build
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+  npm --prefix app run tauri -- build --config '{"bundle":{"createUpdaterArtifacts":true}}'
+else
+  npm --prefix app run tauri -- build
+fi
 
 # Honor CARGO_TARGET_DIR (Cursor/CI sandboxes redirect cargo output).
 bundle_root="${CARGO_TARGET_DIR:-$ROOT/app/src-tauri/target}"

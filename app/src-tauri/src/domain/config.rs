@@ -18,6 +18,7 @@ pub struct MenuLabels {
     pub repeat_capture: &'static str,
     pub settings: &'static str,
     pub history: &'static str,
+    pub check_updates: &'static str,
     pub quit: &'static str,
 }
 
@@ -29,6 +30,7 @@ impl Lang {
                 repeat_capture: "Capture previous region",
                 settings: "Settings…",
                 history: "History",
+                check_updates: "Check for updates…",
                 quit: "Quit",
             },
             Lang::Vi => MenuLabels {
@@ -36,6 +38,7 @@ impl Lang {
                 repeat_capture: "Chụp lại vùng trước",
                 settings: "Cài đặt…",
                 history: "Lịch sử",
+                check_updates: "Kiểm tra cập nhật…",
                 quit: "Thoát",
             },
         }
@@ -81,6 +84,10 @@ fn default_thumbnail_duration() -> f64 {
     1.5
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -94,6 +101,8 @@ pub struct AppConfig {
     pub pen_smoothing: PenSmoothing,
     #[serde(default = "default_thumbnail_duration")]
     pub thumbnail_duration: f64,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -109,6 +118,7 @@ impl Default for AppConfig {
                 show_thumbnail: true,
                 pen_smoothing: PenSmoothing::default(),
                 thumbnail_duration: 1.5,
+                auto_check_updates: true,
             },
             &|k| std::env::var(k).ok(),
         )
@@ -268,6 +278,10 @@ mod tests {
             "configs from before the thumbnail keep it on"
         );
         assert_eq!(cfg.thumbnail_duration, 1.5);
+        assert!(
+            cfg.auto_check_updates,
+            "configs from before updater default auto_check_updates to true"
+        );
     }
 
     #[test]
@@ -310,6 +324,7 @@ mod tests {
             show_thumbnail: true,
             pen_smoothing: PenSmoothing::default(),
             thumbnail_duration: 3.0,
+            auto_check_updates: false,
         };
         save(&p, &want).unwrap();
         assert_eq!(load(&p), want);
@@ -491,6 +506,7 @@ mod tests {
             show_thumbnail: true,
             pen_smoothing: PenSmoothing::default(),
             thumbnail_duration: 1.5,
+            auto_check_updates: true,
         };
         let cfg = apply_env_overrides(base, &|key| match key {
             "EISEN_SAVE_DIR" => Some(format!("  {}  ", explicit.display())),
@@ -511,6 +527,7 @@ mod tests {
             show_thumbnail: true,
             pen_smoothing: PenSmoothing::default(),
             thumbnail_duration: 1.5,
+            auto_check_updates: true,
         };
         let getenv = |k: &str| match k {
             "EISEN_DEFAULT_LANG" => Some("Fr".to_string()),
@@ -535,6 +552,7 @@ mod tests {
             show_thumbnail: true,
             pen_smoothing: PenSmoothing::default(),
             thumbnail_duration: 1.5,
+            auto_check_updates: true,
         };
         let getenv = |k: &str| match k {
             "EISEN_SAVE_DIR" => Some("   ".to_string()),
@@ -551,6 +569,7 @@ mod tests {
         assert_eq!(en.repeat_capture, "Capture previous region");
         assert_eq!(en.settings, "Settings…");
         assert_eq!(en.history, "History");
+        assert_eq!(en.check_updates, "Check for updates…");
         assert_eq!(en.quit, "Quit");
         assert_eq!(Lang::En.editor_title(), "EiSen Editor");
 
@@ -559,6 +578,7 @@ mod tests {
         assert_eq!(vi.repeat_capture, "Chụp lại vùng trước");
         assert_eq!(vi.settings, "Cài đặt…");
         assert_eq!(vi.history, "Lịch sử");
+        assert_eq!(vi.check_updates, "Kiểm tra cập nhật…");
         assert_eq!(vi.quit, "Thoát");
         assert_eq!(Lang::Vi.editor_title(), "EiSen Trình sửa");
     }
@@ -574,6 +594,7 @@ mod tests {
             show_thumbnail: true,
             pen_smoothing: PenSmoothing::default(),
             thumbnail_duration: 1.5,
+            auto_check_updates: true,
         };
         let cfg = apply_env_overrides(base.clone(), &|_| None);
         assert_eq!(cfg, base);

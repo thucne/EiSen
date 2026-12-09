@@ -15,6 +15,46 @@ pub struct PixelRect {
 }
 
 impl LogicalRect {
+    pub fn right(&self) -> f64 {
+        self.left + self.width
+    }
+
+    pub fn bottom(&self) -> f64 {
+        self.top + self.height
+    }
+
+    pub fn area(&self) -> f64 {
+        self.width.max(0.0) * self.height.max(0.0)
+    }
+
+    pub fn contains_point(&self, x: f64, y: f64) -> bool {
+        self.width > 0.0
+            && self.height > 0.0
+            && x >= self.left
+            && x < self.left + self.width
+            && y >= self.top
+            && y < self.top + self.height
+    }
+
+    pub fn intersect(&self, other: LogicalRect) -> Option<LogicalRect> {
+        let left = self.left.max(other.left);
+        let top = self.top.max(other.top);
+        let right = self.right().min(other.right());
+        let bottom = self.bottom().min(other.bottom());
+        let width = right - left;
+        let height = bottom - top;
+        if width > 0.0 && height > 0.0 {
+            Some(LogicalRect {
+                left,
+                top,
+                width,
+                height,
+            })
+        } else {
+            None
+        }
+    }
+
     pub fn scale(&self, factor: f64) -> PixelRect {
         PixelRect {
             left: (self.left * factor).max(0.0).round() as u32,
@@ -100,5 +140,52 @@ mod tests {
                 height: 82.0,
             }
         );
+    }
+
+    #[test]
+    fn logical_intersect_handles_overlap_disjoint_and_negative_origins() {
+        let a = LogicalRect {
+            left: -200.0,
+            top: 50.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let b = LogicalRect {
+            left: 0.0,
+            top: 100.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        assert_eq!(
+            a.intersect(b),
+            Some(LogicalRect {
+                left: 0.0,
+                top: 100.0,
+                width: 100.0,
+                height: 150.0,
+            })
+        );
+
+        let disjoint = LogicalRect {
+            left: 100.0,
+            top: 100.0,
+            width: 50.0,
+            height: 50.0,
+        };
+        assert_eq!(a.intersect(disjoint), None);
+    }
+
+    #[test]
+    fn logical_contains_point_is_half_open() {
+        let r = LogicalRect {
+            left: -100.0,
+            top: 0.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        assert!(r.contains_point(-100.0, 0.0));
+        assert!(r.contains_point(-1.0, 49.5));
+        assert!(!r.contains_point(0.0, 25.0));
+        assert!(!r.contains_point(-50.0, 50.0));
     }
 }

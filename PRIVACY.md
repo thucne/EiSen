@@ -12,7 +12,7 @@ EiSen is a **local macOS and Windows app**. It does not send captures, OCR text,
 
 **Capture History.** In v1.0.1, EiSen keeps up to 50 saved capture paths in History across relaunches. The path list and gallery removals are stored locally in `history.json` beside `config.json`. On the first launch after upgrading, EiSen imports up to 50 newest `EiSen_*.png` files from the configured save folder. History refreshes when the hub opens and after EiSen saves a capture. Removing an item from the gallery keeps it removed from History but does **not** delete its PNG.
 
-**Settings.** Language, save folder, hotkey, “launch at login”, and your sound, floating thumbnail and pen smoothing preferences are stored in `config.json` inside the OS-specific application config directory. Launch-at-login uses local OS startup registration, not a network service.
+**Settings.** Language, save folder, hotkey, “launch at login”, sound, floating thumbnail, pen smoothing, and automatic update-check preferences are stored in `config.json` inside the OS-specific application config directory. On direct DMG and NSIS installs (outside Microsoft Store), the updater also stores a plain Unix-epoch timestamp in `last-update-check` in the same config directory to throttle automatic checks to once per day. Launch-at-login uses local OS startup registration, not a network service.
 
 **OCR.** OCR in the overlay and the editor runs **on-device**: Apple Vision on macOS and Windows.Media.Ocr on Windows. Recognized text stays on your device unless you copy it yourself.
 
@@ -20,10 +20,11 @@ EiSen is a **local macOS and Windows app**. It does not send captures, OCR text,
 
 - No analytics or telemetry.
 - No crash-reporter that phones home.
-- No in-app auto-updater and no periodic network check for new versions. Windows Store installations are updated by Microsoft Store; direct NSIS downloads and macOS DMGs are updated manually from GitHub Releases when you want a newer version.
 - No account, cloud sync, or remote OCR.
 
-This version makes **no outbound network requests** for capture, save, OCR, or settings. Opening GitHub Releases or macOS System Settings is something **you** do, not a background check from EiSen.
+**Software updates.** Direct macOS DMG and Windows NSIS installations include a signed in-app updater that reads `https://github.com/thucne/EiSen/releases/latest/download/latest.json` daily on startup (when enabled in Settings, `auto_check_updates`, default on) or when you explicitly click “Check for updates…”. Update packages are verified locally with EiSen's Minisign public key before installation, and nothing is downloaded or installed until you confirm. You can turn off daily checks in Settings at any time. Microsoft Store MSIX installations compile out and disable the in-app updater completely because updates are handled by the Microsoft Store.
+
+All screen captures, edits, redactions, history, and on-device OCR stay 100% local and make **no outbound network requests**.
 
 On macOS, `tauri dev` and a notarized `.app` are different code identities. A Screen Recording grant for one does not automatically apply to the other. Windows does not use this macOS permission flow.
 

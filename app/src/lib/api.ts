@@ -22,6 +22,29 @@ export interface AppConfig {
   show_thumbnail: boolean;
   thumbnail_duration: number;
   pen_smoothing: PenSmoothing;
+  auto_check_updates?: boolean;
+}
+
+export interface UpdateInfo {
+  version: string;
+  notes: string | null;
+}
+
+export type UpdaterState =
+  | "idle"
+  | "checking"
+  | "available"
+  | "up_to_date"
+  | "downloading"
+  | "installing"
+  | "error";
+
+export interface UpdaterStatus {
+  supported: boolean;
+  state: UpdaterState;
+  update: UpdateInfo | null;
+  error: string | null;
+  progress: number | null;
 }
 
 export interface LogicalRect {
@@ -79,8 +102,18 @@ export function beginCapture(): Promise<string> {
 /**
  * Commit a selected region from the overlay.
  */
-export function commitRegion(rect: LogicalRect, openEditor: boolean = false): Promise<CaptureSession> {
-  return invoke("cmd_commit_region", { rect, openEditor });
+export function commitRegion(
+  rect: LogicalRect,
+  openEditor: boolean = false,
+  sessionId?: string,
+  anchorDisplayId?: string,
+): Promise<CaptureSession> {
+  return invoke("cmd_commit_region", {
+    rect,
+    openEditor,
+    ...(sessionId ? { sessionId } : {}),
+    ...(anchorDisplayId ? { anchorDisplayId } : {}),
+  });
 }
 
 /**
@@ -265,4 +298,26 @@ export function getAppVersion(): Promise<string> {
  */
 export function playSound(effect: "shutter" | "copy" | "save"): Promise<void> {
   return invoke("cmd_play_sound", { effect });
+}
+
+/**
+ * Snapshot whether the in-app updater is active on this build/install and its
+ * latest check/download state.
+ */
+export function getUpdaterStatus(): Promise<UpdaterStatus> {
+  return invoke("cmd_updater_status");
+}
+
+/**
+ * Query GitHub Releases for a signed EiSen update.
+ */
+export function checkForUpdate(): Promise<UpdaterStatus> {
+  return invoke("cmd_check_for_update");
+}
+
+/**
+ * Download, verify, install the available update, and restart EiSen.
+ */
+export function installUpdate(): Promise<void> {
+  return invoke("cmd_install_update");
 }

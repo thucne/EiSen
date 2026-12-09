@@ -51,6 +51,12 @@ pub fn setup(app: &AppHandle, lang: Lang) -> Result<(), String> {
                 }
             }
             "history" => show_history(app),
+            "check_updates" => {
+                show_main_window(app);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.emit("check-updates", ());
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -87,6 +93,14 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> Result<Menu<R>, Str
         .map_err(|e| e.to_string())?;
     let history = MenuItem::with_id(app, "history", labels.history, true, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let check_updates = MenuItem::with_id(
+        app,
+        "check_updates",
+        labels.check_updates,
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(app, "quit", labels.quit, true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let menu = Menu::with_items(
@@ -102,6 +116,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> Result<Menu<R>, Str
         ],
     )
     .map_err(|e| e.to_string())?;
+    if crate::core::updater::is_supported() {
+        menu.insert(&check_updates, 5).map_err(|e| e.to_string())?;
+    }
     // 1.0.0 repeats a region on macOS only; see ScreenProvider::active_geometry.
     if cfg!(target_os = "macos") {
         menu.insert(&repeat_capture, 3).map_err(|e| e.to_string())?;

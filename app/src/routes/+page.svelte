@@ -15,6 +15,7 @@
     History,
     ImageOff,
     Keyboard,
+    RefreshCw,
     Settings,
     Trash2,
   } from "@lucide/svelte";
@@ -31,6 +32,8 @@
   } | null>(null);
   let permissionOk = $state(true);
   let appVersion = $state<string>("0.2.6");
+  let updaterStatus = $state<api.UpdaterStatus | null>(null);
+  let dismissedUpdateVersion = $state<string | null>(null);
   let historyRevision = 0;
   let historyEventRevision = 0;
 
@@ -46,6 +49,7 @@
     void initLang();
     api.getConfig().then((c) => (cfg = c)).catch(() => {});
     api.getAppVersion().then((v) => { if (v) appVersion = v; }).catch(() => {});
+    api.getUpdaterStatus().then((s) => { if (s) updaterStatus = s; }).catch(() => {});
     probePermission();
     const showHotkeyError = (detail: string) => {
       toast = {
@@ -123,14 +127,50 @@
     const unS = listen("settings", () => {
       void goto("/settings");
     });
+    const unUpdateStatus = listen<api.UpdaterStatus>("update-status", (e) => {
+      updaterStatus = e.payload;
+      if (e.payload.state === "available" && e.payload.update) {
+        if (dismissedUpdateVersion && dismissedUpdateVersion !== e.payload.update.version) {
+          dismissedUpdateVersion = null;
+        }
+      }
+    });
+    const unCheckUpdates = listen("check-updates", () => {
+      void handleManualUpdateCheck();
+    });
     return () => {
       disposed = true;
       unHistory?.();
       void unS.then((fn) => fn());
       void unHotkey.then((fn) => fn());
       void unHotkeyWarning.then((fn) => fn());
+      void unUpdateStatus.then((fn) => fn());
+      void unCheckUpdates.then((fn) => fn());
     };
   });
+
+  async function handleManualUpdateCheck() {
+    try {
+      dismissedUpdateVersion = null;
+      const next = await api.checkForUpdate();
+      updaterStatus = next;
+      if (next.state === "up_to_date") {
+        showToast(t.updates.upToDate, "ok");
+      } else if (next.state === "error" && next.error) {
+        showToast(`${t.updates.checkFailed}: ${next.error}`, "err");
+      }
+    } catch (err) {
+      showToast(`${t.updates.checkFailed}: ${String(err)}`, "err");
+    }
+  }
+
+  async function installAvailableUpdate() {
+    try {
+      await api.installUpdate();
+    } catch (err) {
+      showToast(`${t.updates.installFailed}: ${String(err)}`, "err");
+    }
+  }
 
   function reopen(path: string) {
     status = null;
@@ -212,6 +252,49 @@
         {t.permission.cta}
       </button>
       <p class="permission-after">{t.permission.afterGrant}</p>
+    </div>
+  {/if}
+  {#if updaterStatus?.supported &&
+    updaterStatus.update &&
+    dismissedUpdateVersion !== updaterStatus.update.version &&
+    (updaterStatus.state === "available" ||
+      updaterStatus.state === "downloading" ||
+      updaterStatus.state === "installing")}
+    <div class="update-banner animate-slide" role="status">
+      <div class="banner-content">
+        <RefreshCw size={20} class="banner-icon" />
+        <div>
+          <h3>{t.updates.bannerTitle.replace("{version}", `v${updaterStatus.update.version}`)}</h3>
+          <p>
+            {#if updaterStatus.state === "downloading"}
+              {t.updates.downloading.replace("{pct}", String(Math.round((updaterStatus.progress ?? 0) * 100)))}
+            {:else if updaterStatus.state === "installing"}
+              {t.updates.installing}
+            {:else}
+              {t.updates.bannerBody}
+            {/if}
+          </p>
+        </div>
+      </div>
+      <div class="update-banner-actions">
+        {#if updaterStatus.state === "available"}
+          <button
+            class="btn-secondary"
+            type="button"
+            onclick={() => { dismissedUpdateVersion = updaterStatus?.update?.version ?? null; }}
+          >
+            {t.updates.later}
+          </button>
+        {/if}
+        <button
+          class="btn-primary"
+          type="button"
+          disabled={updaterStatus.state === "downloading" || updaterStatus.state === "installing"}
+          onclick={installAvailableUpdate}
+        >
+          {t.updates.installNow}
+        </button>
+      </div>
     </div>
   {/if}
   <!-- Top Navigation Bar -->
@@ -368,6 +451,43 @@
 
   .permission-banner .btn-primary {
     margin-top: 12px;
+  }
+
+  .update-banner {
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 20px;
+    border-radius: 14px;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: #f8fafc;
+  }
+
+  .update-banner h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .update-banner p {
+    margin: 4px 0 0;
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+
+  .update-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .update-banner .btn-primary:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .hub-header {

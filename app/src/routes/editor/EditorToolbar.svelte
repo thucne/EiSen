@@ -16,7 +16,7 @@
     Type,
     Undo2,
   } from "@lucide/svelte";
-  import type { Tool } from "$lib/editor/elements";
+  import { REDACT_PATTERNS, type RedactPattern, type Tool } from "$lib/editor/elements";
   import { sizeOptionsFor } from "$lib/editor/keyboardShortcuts";
   import { i18n } from "$lib/i18n";
 
@@ -31,14 +31,19 @@
     showSizes,
     sizeControl = true,
     sizeTool,
+    redactPattern = "solid",
+    showRedactPattern = false,
+    showRedactPatterns = false,
     modKey = "Cmd",
     onselect,
     onpickcolor,
     onpicksize,
+    onpickredactpattern = () => {},
     onundo,
     onredo,
     ontogglecolors,
     ontogglesizes,
+    ontoggleredactpatterns = () => {},
     ontogglecollapsed,
   }: {
     tool: Tool;
@@ -51,14 +56,19 @@
     showSizes: boolean;
     sizeControl?: boolean;
     sizeTool?: Tool;
+    redactPattern?: RedactPattern;
+    showRedactPattern?: boolean;
+    showRedactPatterns?: boolean;
     modKey?: string;
     onselect: (tool: Tool) => void;
     onpickcolor: (color: string) => void;
     onpicksize: (size: number) => void;
+    onpickredactpattern?: (pattern: RedactPattern) => void;
     onundo: () => void;
     onredo: () => void;
     ontogglecolors: () => void;
     ontogglesizes: () => void;
+    ontoggleredactpatterns?: () => void;
     ontogglecollapsed: (collapsed: boolean) => void;
   } = $props();
 
@@ -75,6 +85,7 @@
     "#ec4899", // Pink
     "#ffffff", // White
     "#0f172a", // Dark
+    "#000000", // Black
   ];
 
   function dotFor(n: number): number {
@@ -154,6 +165,41 @@
       </div>
     {/if}
 
+    <!-- Redact Pattern Popover Bar -->
+    {#if showRedactPatterns && showRedactPattern}
+      <div
+        class="popover-bar pattern-popover"
+        role="presentation"
+        onpointerdown={(e) => e.stopPropagation()}
+      >
+        {#each REDACT_PATTERNS as pat (pat)}
+          <button
+            class="size-pill pattern-pill {redactPattern === pat ? 'active' : ''}"
+            {...tip(t.redactPatterns[pat])}
+            onclick={() => onpickredactpattern(pat)}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              {#if pat === "solid"}
+                <rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor" />
+              {:else if pat === "stripes"}
+                <rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor" fill-opacity="0.35" />
+                <path d="M2 10 L10 2 M4 14 L14 4 M10 14 L14 10" stroke="currentColor" stroke-width="2" />
+              {:else if pat === "crosshatch"}
+                <rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor" fill-opacity="0.3" />
+                <path d="M2 10 L10 2 M4 14 L14 4 M2 6 L6 2 M6 14 L14 6 M2 4 L12 14 M6 2 L14 10" stroke="currentColor" stroke-width="1.6" />
+              {:else}
+                <rect x="2" y="2" width="6" height="6" fill="currentColor" fill-opacity="0.95" />
+                <rect x="8" y="2" width="6" height="6" fill="currentColor" fill-opacity="0.45" />
+                <rect x="2" y="8" width="6" height="6" fill="currentColor" fill-opacity="0.55" />
+                <rect x="8" y="8" width="6" height="6" fill="currentColor" fill-opacity="0.85" />
+              {/if}
+            </svg>
+            <span>{t.redactPatterns[pat]}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
     <!-- Annotation Tools -->
     <div class="tool-group">
       <button class="tb-btn {tool === 'select' ? 'active' : ''}" {...tip(`${t.tools.select} (V)`)} onclick={() => onselect("select")}><MousePointer2 size={15} /></button>
@@ -202,6 +248,33 @@
       <span class="color-badge" style="background: {color}"></span>
       <ChevronUp size={11} />
     </button>
+
+    {#if showRedactPattern}
+    <!-- Active Redact Pattern Popover Trigger -->
+    <button
+      class="trigger-btn pattern-trigger {showRedactPatterns ? 'active' : ''}"
+      {...tip(t.actions.redactPattern)}
+      onclick={ontoggleredactpatterns}
+    >
+      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+        {#if redactPattern === "solid"}
+          <rect x="2" y="3" width="12" height="10" rx="2" fill="currentColor" />
+        {:else if redactPattern === "stripes"}
+          <rect x="2" y="3" width="12" height="10" rx="2" fill="currentColor" fill-opacity="0.35" />
+          <path d="M2 11 L10 3 M5 13 L14 4" stroke="currentColor" stroke-width="2" />
+        {:else if redactPattern === "crosshatch"}
+          <rect x="2" y="3" width="12" height="10" rx="2" fill="currentColor" fill-opacity="0.3" />
+          <path d="M2 11 L10 3 M5 13 L14 4 M3 4 L12 13" stroke="currentColor" stroke-width="1.6" />
+        {:else}
+          <rect x="2" y="3" width="6" height="5" fill="currentColor" fill-opacity="0.95" />
+          <rect x="8" y="3" width="6" height="5" fill="currentColor" fill-opacity="0.45" />
+          <rect x="2" y="8" width="6" height="5" fill="currentColor" fill-opacity="0.5" />
+          <rect x="8" y="8" width="6" height="5" fill="currentColor" fill-opacity="0.85" />
+        {/if}
+      </svg>
+      <ChevronUp size={11} />
+    </button>
+    {/if}
 
     {#if sizeControl}
     <!-- Active Size Popover Trigger -->

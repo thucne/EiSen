@@ -38,7 +38,17 @@ async fn cmd_begin_capture(app: tauri::AppHandle) -> Result<String, String> {
         .map_err(|e| format!("capture task failed: {e}"))?
 }
 
+/// Signal that a dynamically created overlay window has finished mounting its event listeners.
+#[tauri::command]
+fn cmd_overlay_mounted(
+    window: tauri::WebviewWindow,
+    orchestrator: State<'_, Arc<CaptureOrchestrator>>,
+) {
+    orchestrator.mark_overlay_mounted(window.label());
+}
+
 /// Capture the selected region and return the resulting capture session.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn cmd_commit_region(
     app: tauri::AppHandle,
@@ -47,23 +57,29 @@ async fn cmd_commit_region(
     open_editor: Option<bool>,
     hold_editor: Option<bool>,
     source_path: Option<String>,
+    session_id: Option<String>,
+    anchor_display_id: Option<String>,
 ) -> Result<CaptureSession, String> {
     let _claim = claim_capture_action(orchestrator.inner())?;
     if let Some(source_path) = source_path.as_deref() {
         orchestrator.require_capture_path(source_path)?;
     }
-    // Hide the overlay synchronously BEFORE the compute: the user must get
+    // Hide all overlays synchronously BEFORE the compute: the user must get
     // immediate visual feedback that the selection was accepted.
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.hide();
-    }
+    capture::hide_all_overlays(&app);
     let orch = Arc::clone(orchestrator.inner());
     let orch_for_ui = Arc::clone(&orch);
     // Only the decode/crop/encode is offloaded; UI follow-ups stay after the
     // await so error-path re-show and editor show keep their order.
-    let finished = tauri::async_runtime::spawn_blocking(move || orch.finish(rect))
-        .await
-        .map_err(|e| format!("commit task failed: {e}"));
+    let finished = tauri::async_runtime::spawn_blocking(move || {
+        orch.finish_anchored(
+            rect,
+            anchor_display_id.as_deref(),
+            session_id.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("commit task failed: {e}"));
     match finished.and_then(|r| r.map_err(|e| e.to_string())) {
         Ok(session) => {
             if open_editor.unwrap_or(false) {
@@ -76,15 +92,13 @@ async fn cmd_commit_region(
             Ok(session)
         }
         Err(e) => {
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.show();
-            }
+            capture::show_all_overlays(&app);
             Err(e)
         }
     }
 }
 
-/// Abort the in-progress capture and hide the overlay.
+/// Abort the in-progress capture and hide all overlays.
 #[tauri::command]
 fn cmd_cancel_capture(
     app: tauri::AppHandle,
@@ -96,9 +110,7 @@ fn cmd_cancel_capture(
         orchestrator.require_capture_path(source_path)?;
     }
     orchestrator.cancel();
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.hide();
-    }
+    capture::hide_all_overlays(&app);
     resign_overlay_activation(&app);
     capture::restore_editor_after_capture(&app, orchestrator.inner());
     Ok(())
@@ -525,26 +537,36 @@ pub(crate) fn apply_window_glass(window: &tauri::WebviewWindow) -> tauri::Result
     Ok(())
 }
 
-/// The monitor the last capture was taken from.
+/// The monitor where the last capture finished (drag-end / largest overlap).
 fn captured_monitor(app: &tauri::AppHandle) -> tauri::Result<Option<tauri::Monitor>> {
     let monitors = app.available_monitors()?;
-    #[cfg(target_os = "macos")]
-    let active_idx = crate::platform::mac_adapter::active_display_index().unwrap_or(0);
-    #[cfg(target_os = "windows")]
-    let active_idx = {
-        let target = crate::platform::windows_adapter::active_display_geometry()
-            .ok_or_else(|| std::io::Error::other("captured Windows monitor geometry is unavailable"))?;
+    let target = app.state::<Arc<CaptureOrchestrator>>().target_display();
+    if let Some(target) = target {
         let geometries = monitors
             .iter()
             .map(crate::core::capture::display_geometry_from_tauri)
             .collect::<Vec<_>>();
-        crate::core::capture::matching_monitor_index(target, &geometries)
-            .ok_or_else(|| std::io::Error::other("captured Windows monitor could not be matched to a Tauri monitor"))?
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let active_idx = 0;
-
-    Ok(monitors.get(active_idx).cloned())
+        if let Some(idx) = geometries.iter().position(|monitor| {
+            monitor.x == target.x
+                && monitor.y == target.y
+                && monitor.width == target.width
+                && monitor.height == target.height
+        }) {
+            return Ok(monitors.get(idx).cloned());
+        }
+        if let Some(idx) = geometries.iter().position(|monitor| {
+            monitor.width == target.width
+                && monitor.height == target.height
+                && (monitor.scale - target.scale).abs() < 1e-3
+        }) {
+            return Ok(monitors.get(idx).cloned());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(active_idx) = crate::platform::mac_adapter::active_display_index() {
+        return Ok(monitors.get(active_idx).cloned());
+    }
+    Ok(None)
 }
 
 /// Create (once) and reveal the editor window, sized to the current capture
@@ -1311,6 +1333,34 @@ fn cmd_get_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Snapshot the in-app updater support flag and current update status.
+#[tauri::command]
+fn cmd_updater_status(
+    updater: State<'_, Arc<core::updater::UpdaterManager>>,
+) -> core::updater::UpdaterStatus {
+    updater.snapshot()
+}
+
+/// Check GitHub Releases for a newer signed EiSen release.
+#[tauri::command]
+async fn cmd_check_for_update(
+    app: tauri::AppHandle,
+    updater: State<'_, Arc<core::updater::UpdaterManager>>,
+) -> Result<core::updater::UpdaterStatus, String> {
+    let manager = updater.inner().clone();
+    manager.check(&app).await
+}
+
+/// Download, verify Minisign signature, install, and restart into the update.
+#[tauri::command]
+async fn cmd_install_update(
+    app: tauri::AppHandle,
+    updater: State<'_, Arc<core::updater::UpdaterManager>>,
+) -> Result<(), String> {
+    let manager = updater.inner().clone();
+    manager.install(&app).await
+}
+
 /// Keep EiSen out of the macOS Dock and Recent Applications before `app.run()`
 /// triggers `AppDelegate::did_finish_launching`. Configuring this only inside
 /// `.setup()` runs after `tao` applies its `Regular` default.
@@ -1416,7 +1466,15 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(orchestrator)
         .manage(Arc::new(Mutex::new(CaptureHistory::new(50))))
-        .manage(Arc::new(Mutex::new(HotkeyNotices::default())));
+        .manage(Arc::new(Mutex::new(HotkeyNotices::default())))
+        .manage(Arc::new(core::updater::UpdaterManager::new()));
+
+    #[cfg(feature = "updater")]
+    let builder = if core::updater::is_supported() {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
 
 // NOTE: MonitorRegistry must be managed on the Builder chain (applied during
 // `build()`), NOT inside `.setup()` — the setup closure runs from the
@@ -1464,38 +1522,31 @@ let builder = builder;
                 },
                 Err(error) => eprintln!("[eisen] failed to locate capture history: {error}"),
             }
-            let overlay = WebviewWindowBuilder::new(
-                app,
-                "overlay",
-                WebviewUrl::App("overlay".into()),
-            )
-            .title("EiSen Overlay")
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .shadow(false)
-            .visible(false)
-            .build()?;
-            if let Some(monitor) = app.primary_monitor().ok().flatten() {
-                let size = monitor.size();
-                let pos = monitor.position();
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = overlay.set_position(tauri::PhysicalPosition::new(pos.x, pos.y));
-                    let _ = overlay.set_size(tauri::PhysicalSize::new(size.width, size.height));
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    let scale = monitor.scale_factor();
-                    let _ = overlay.set_position(tauri::LogicalPosition::new(
-                        pos.x as f64 / scale,
-                        pos.y as f64 / scale,
-                    ));
-                    let _ = overlay.set_size(tauri::LogicalSize::new(
-                        size.width as f64 / scale,
-                        size.height as f64 / scale,
-                    ));
+            let startup_monitors = app.available_monitors().unwrap_or_default();
+            let overlay_count = startup_monitors.len().max(1);
+            for idx in 0..overlay_count {
+                let label = core::capture::overlay_label(idx);
+                let overlay = core::capture::build_overlay_window(app, &label)?;
+                if let Some(monitor) = startup_monitors.get(idx) {
+                    let size = monitor.size();
+                    let pos = monitor.position();
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = overlay.set_position(tauri::PhysicalPosition::new(pos.x, pos.y));
+                        let _ = overlay.set_size(tauri::PhysicalSize::new(size.width, size.height));
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let scale = monitor.scale_factor();
+                        let _ = overlay.set_position(tauri::LogicalPosition::new(
+                            pos.x as f64 / scale,
+                            pos.y as f64 / scale,
+                        ));
+                        let _ = overlay.set_size(tauri::LogicalSize::new(
+                            size.width as f64 / scale,
+                            size.height as f64 / scale,
+                        ));
+                    }
                 }
             }
             // Created up front so the first confirmation appears without a load delay.
@@ -1557,6 +1608,7 @@ let builder = builder;
                     let _ = app.emit("hotkey-error", &message);
                 }
             }
+            core::updater::spawn_startup_check(app.handle().clone(), cfg.auto_check_updates);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1584,6 +1636,7 @@ let builder = builder;
         })
         .invoke_handler(tauri::generate_handler![
             cmd_begin_capture,
+            cmd_overlay_mounted,
             cmd_commit_region,
             cmd_cancel_capture,
             cmd_copy,
@@ -1615,6 +1668,9 @@ let builder = builder;
             cmd_screen_permission,
             cmd_open_screen_settings,
             cmd_get_app_version,
+            cmd_updater_status,
+            cmd_check_for_update,
+            cmd_install_update,
             cmd_play_sound,
             cmd_show_feedback,
             cmd_hide_feedback,

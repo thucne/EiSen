@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  clampVirtualShift,
+  computeAnchorToolbarPosition,
+  computeOutputPixelSize,
   computeToolbarPosition,
+  desktopBounds,
+  localToVirtual,
   oppositeCorner,
+  resolveAnchorDisplayIndex,
+  resolveBadgeDisplayIndex,
   selectionRect,
   shiftRect,
+  virtualToLocalRect,
+  type OverlayDisplay,
   type Point,
   type Rect,
   type Viewport,
@@ -142,5 +151,96 @@ describe("oppositeCorner", () => {
     expect(oppositeCorner(rect, "ne")).toEqual({ x: 10, y: 70 });
     expect(oppositeCorner(rect, "sw")).toEqual({ x: 110, y: 20 });
     expect(oppositeCorner(rect, "se")).toEqual({ x: 10, y: 20 });
+  });
+});
+
+describe("Multi-monitor virtual geometry", () => {
+  const macRetina: OverlayDisplay = {
+    id: "mac",
+    index: 0,
+    virtualRect: { left: 0, top: 0, width: 1512, height: 982 },
+    scale: 2,
+    cssPerVirtual: 1,
+    pixelsPerVirtual: 2,
+    isPrimary: true,
+  };
+  const extLoDpi: OverlayDisplay = {
+    id: "ext",
+    index: 1,
+    virtualRect: { left: 1512, top: -98, width: 1920, height: 1080 },
+    scale: 1,
+    cssPerVirtual: 1,
+    pixelsPerVirtual: 1,
+    isPrimary: false,
+  };
+  const winHiDpi: OverlayDisplay = {
+    id: "win1",
+    index: 0,
+    virtualRect: { left: -1920, top: 0, width: 1920, height: 1080 },
+    scale: 1.5,
+    cssPerVirtual: 1 / 1.5,
+    pixelsPerVirtual: 1,
+    isPrimary: false,
+  };
+
+  it("converts local CSS points to virtual desktop coordinates on macOS and Windows mixed-DPI", () => {
+    expect(localToVirtual({ x: 200, y: 150 }, extLoDpi)).toEqual({ x: 1712, y: 52 });
+    const winVirtual = localToVirtual({ x: 300, y: 200 }, winHiDpi);
+    expect(winVirtual.x).toBeCloseTo(-1920 + 450, 5);
+    expect(winVirtual.y).toBeCloseTo(300, 5);
+
+    const localWinRect = virtualToLocalRect({ left: -1920, top: 0, width: 1920, height: 1080 }, winHiDpi);
+    expect(localWinRect.left).toBeCloseTo(0, 5);
+    expect(localWinRect.width).toBeCloseTo(1280, 5);
+    expect(localWinRect.height).toBeCloseTo(720, 5);
+  });
+
+  it("computes output pixel size at max pixelsPerVirtual of intersected displays", () => {
+    const onExtOnly: Rect = { left: 1600, top: 0, width: 400, height: 300 };
+    expect(computeOutputPixelSize(onExtOnly, [macRetina, extLoDpi])).toEqual({
+      width: 400,
+      height: 300,
+    });
+
+    const spanning: Rect = { left: 1400, top: 100, width: 300, height: 200 };
+    expect(computeOutputPixelSize(spanning, [macRetina, extLoDpi])).toEqual({
+      width: 600,
+      height: 400,
+    });
+  });
+
+  it("resolves anchor display from drag-end point and falls back to largest overlap", () => {
+    const spanning: Rect = { left: 1400, top: 100, width: 400, height: 200 };
+    expect(resolveAnchorDisplayIndex({ x: 1800, y: 300 }, spanning, [macRetina, extLoDpi], 0)).toBe(1);
+    // Endpoint inside dead zone above primary monitor -> falls back to extLoDpi (larger overlap: 288 vs 112)
+    expect(resolveAnchorDisplayIndex({ x: 1450, y: -50 }, spanning, [macRetina, extLoDpi], 0)).toBe(1);
+    // Badge goes to display containing top-left corner (macRetina), or anchor if top-left is in dead zone
+    expect(resolveBadgeDisplayIndex(spanning, [macRetina, extLoDpi], 1)).toBe(0);
+    expect(resolveBadgeDisplayIndex({ left: 1400, top: -50, width: 300, height: 200 }, [macRetina, extLoDpi], 1)).toBe(1);
+  });
+
+  it("keeps spanning toolbar cleanly inside anchor display", () => {
+    const spanning: Rect = { left: 1300, top: 200, width: 500, height: 300 };
+    const pos = computeAnchorToolbarPosition(spanning, extLoDpi, 320);
+    expect(pos.x).toBeGreaterThanOrEqual(16);
+    expect(pos.x + 320 + 16).toBeLessThanOrEqual(extLoDpi.virtualRect.width);
+    expect(pos.y).toBeGreaterThanOrEqual(0);
+  });
+
+  it("computes desktop bounds and clamps virtual shifts across monitors", () => {
+    const displays = [macRetina, extLoDpi];
+    expect(desktopBounds(displays)).toEqual({
+      left: 0,
+      top: -98,
+      width: 3432,
+      height: 1080,
+    });
+    const rect: Rect = { left: 1450, top: 100, width: 200, height: 150 };
+    expect(clampVirtualShift(rect, 100, -50, displays)).toEqual({
+      left: 1550,
+      top: 50,
+      width: 200,
+      height: 150,
+    });
   });
 });

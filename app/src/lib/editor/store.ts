@@ -8,18 +8,23 @@ import {
   isTiny,
   moveElement,
   nextStepNumber,
+  REDACT_FILL,
   resizeElement,
   type DrawTool,
   type Element,
   type PenSmoothing,
   type Point,
   type Rect,
+  type RedactPattern,
   type ResizeHandle,
   type Tool,
 } from "./elements";
+import { normalizeOpaqueColor } from "./redact";
 
 export const tool = writable<Tool>("select");
 export const color = writable("#ef4444");
+export const redactColor = writable(REDACT_FILL);
+export const redactPattern = writable<RedactPattern>("solid");
 export const strokeSize = writable(4);
 /** Pen/highlight smoothing level, loaded from app config by the editor. */
 export const penSmoothing = writable<PenSmoothing>("Medium");
@@ -94,6 +99,27 @@ export function setColor(c: string): void {
   patch(id, (e) => ({ ...e, color: c }));
 }
 
+export function setRedactColor(c: string): void {
+  const safe = normalizeOpaqueColor(c);
+  redactColor.set(safe);
+  const id = get(selectedId);
+  if (id == null) return;
+  const selected = getElements().find((e) => e.id === id);
+  if (selected?.kind !== "redact") return;
+  snapshot();
+  patch(id, (e) => ({ ...e, color: safe }));
+}
+
+export function setRedactPattern(pattern: RedactPattern): void {
+  redactPattern.set(pattern);
+  const id = get(selectedId);
+  if (id == null) return;
+  const selected = getElements().find((e) => e.id === id);
+  if (selected?.kind !== "redact") return;
+  snapshot();
+  patch(id, (e) => (e.kind === "redact" ? { ...e, redactPattern: pattern } : e));
+}
+
 export function setStrokeSize(n: number): void {
   strokeSize.set(n);
   const t = get(tool);
@@ -143,13 +169,16 @@ function resequenceSteps(): void {
 
 export function beginDraw(kind: DrawTool, p: Point, width?: number): number {
   snapshot();
+  const drawColor = kind === "redact" ? get(redactColor) : get(color);
+  const drawPattern = kind === "redact" ? get(redactPattern) : undefined;
   const e = createElement(
     kind,
     p,
-    get(color),
+    drawColor,
     get(strokeSize),
     kind === "step" ? nextStepNumber(getElements()) : 1,
     width,
+    drawPattern,
   );
   anchor = p;
   strokeRaw = null;

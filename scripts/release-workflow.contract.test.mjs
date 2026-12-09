@@ -39,6 +39,9 @@ assert.match(workflow, /SmartScreen/);
 assert.match(workflow, /timestampUrl/);
 assert.match(workflow, /codesign --verify --deep --strict/);
 assert.match(workflow, /xcrun stapler validate/);
+assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY/);
+assert.match(workflow, /createUpdaterArtifacts/);
+assert.match(workflow, /latest\.json/);
 
 assert.match(storeWorkflow, /^name:\s*Store MSIX\s*$/m);
 assert.match(storeWorkflow, /workflow_dispatch:/);
@@ -59,6 +62,7 @@ assert.match(storeWorkflow, /actions\/upload-artifact@v4/);
 
 assert.match(msixBuildScript, /ValidateSet\('store',\s*'test'\)/);
 assert.match(msixBuildScript, /--no-bundle/);
+assert.match(msixBuildScript, /--no-default-features/);
 assert.match(msixBuildScript, /manifest update-assets/);
 assert.match(msixBuildScript, /winapp pack/);
 assert.match(msixBuildScript, /--generate-cert/);

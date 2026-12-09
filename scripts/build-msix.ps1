@@ -2,7 +2,7 @@
 param(
   [ValidateSet('store', 'test')]
   [string]$Mode = 'store',
-  [string]$Version = '1.1.5.0',
+  [string]$Version = '1.2.0.0',
   [string]$OutputDirectory = 'artifacts/msix'
 )
 
@@ -248,7 +248,7 @@ $script:WinAppCommand = (Get-Command -Name 'winapp').Source
 
 Push-Location $repo
 try {
-  Invoke-ExternalCommand -Name 'npm' -Arguments @('--prefix', 'app', 'run', 'tauri', '--', 'build', '--no-bundle', '--ci')
+  Invoke-ExternalCommand -Name 'npm' -Arguments @('--prefix', 'app', 'run', 'tauri', '--', 'build', '--no-bundle', '--ci', '--', '--no-default-features')
 }
 finally {
   Pop-Location

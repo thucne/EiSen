@@ -275,8 +275,13 @@ will not show a system prompt. Grant access via System Settings → Privacy &
 Security → Screen Recording. A grant made while EiSen is running may need a
 relaunch. These notes are also in the README.
 
-## 9. Known product gap: no auto-updater
+## 9. In-app updater (direct builds only)
 
-There is no auto-updater (`app/src-tauri/Cargo.toml` has no
-`tauri-plugin-updater`). Users must download each new version manually from
-GitHub Releases.
+Direct macOS DMG and Windows NSIS builds include `tauri-plugin-updater`
+(Minisign public key in `app/src-tauri/tauri.conf.json`, private signing key
+in CI secret `TAURI_SIGNING_PRIVATE_KEY` and `~/.tauri/eisen-updater.key`).
+`Release` publishes `.app.tar.gz`, `.app.tar.gz.sig`, `.exe.sig`, and `latest.json`
+on every release. Microsoft Store MSIX builds compile out the updater via
+`--no-default-features` in `scripts/build-msix.ps1` and also enforce a runtime
+AppX/MSIX container check (`GetCurrentPackageFullName`) so Store packages rely
+exclusively on Microsoft Store updates.
