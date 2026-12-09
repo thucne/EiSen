@@ -69,12 +69,28 @@ impl UpdaterStatus {
 pub fn is_packaged_msix() -> bool {
     #[cfg(target_os = "windows")]
     {
+        use windows::core::s;
         use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
-        use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
-        let mut len = 0u32;
-        let status = unsafe { GetCurrentPackageFullName(&mut len, None) };
-        status == ERROR_INSUFFICIENT_BUFFER || status == ERROR_SUCCESS
+        type FarProc = unsafe extern "system" fn() -> isize;
+        type GetCurrentPackageFullNameFn =
+            unsafe extern "system" fn(*mut u32, *mut u16) -> u32;
+
+        for dll in [s!("kernelbase.dll"), s!("kernel32.dll")] {
+            let Ok(module) = (unsafe { GetModuleHandleA(dll) }) else {
+                continue;
+            };
+            if let Some(proc) = unsafe { GetProcAddress(module, s!("GetCurrentPackageFullName")) } {
+                let func = unsafe {
+                    std::mem::transmute::<FarProc, GetCurrentPackageFullNameFn>(proc)
+                };
+                let mut len = 0u32;
+                let status = unsafe { func(&mut len, std::ptr::null_mut()) };
+                return status == ERROR_INSUFFICIENT_BUFFER.0 || status == ERROR_SUCCESS.0;
+            }
+        }
+        false
     }
     #[cfg(not(target_os = "windows"))]
     {
