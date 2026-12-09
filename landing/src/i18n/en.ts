@@ -7,7 +7,7 @@ const windowsDirectVersion = releaseMetadata.windowsDirect.version;
 export const en = {
   meta: {
     title: "EiSen — Free Screen Capture & Annotation App for Mac & Windows | Offline & Open Source",
-    description: "Free, open-source screen capture for Mac: crop, annotate, redact secrets, and copy text with on-device OCR. No account, no telemetry. Windows 10/11 is available through the Microsoft Store.",
+    description: "Free, open-source multi-monitor screen capture for Mac and Windows: drag across displays, annotate, redact secrets, and copy text with on-device OCR. No account, no telemetry. Windows 10/11 is available through the Microsoft Store.",
     keywords: "free screen capture app, free screenshot tool mac windows, cleanshot x free alternative, sharex lightweight alternative, snipping tool alternative, offline ocr screenshot, windows media ocr, apple vision ocr, free annotation tool",
     ogTitle: "EiSen — Free Screen Capture & Annotation for Mac & Windows | Offline",
     ogDescription: "Capture, redact, and drop it anywhere. Free, open source, and nothing leaves your Mac.",
@@ -68,7 +68,7 @@ export const en = {
     network: {
       value: "0",
       label: "network requests",
-      sub: "For capture, save, OCR, and settings. No telemetry and no account.",
+      sub: "For capture, save, OCR, and settings. Direct builds check GitHub latest.json only when enabled; Microsoft Store builds make zero network requests.",
       link: "Read the privacy policy",
     },
     license: {
@@ -79,12 +79,12 @@ export const en = {
     },
   },
   features: {
-    title: "New in 1.0, built for the moment after the capture.",
+    title: "Built for the moment after the capture.",
     macOnly: "macOS",
     bothPlatforms: "macOS and Windows",
     redact: {
       title: "Redact secrets for real",
-      description: "Redact replaces the covered pixels in the exported PNG with a solid block, so the original pixels aren't in the file you share. Large text can stay readable under Blur, so use Redact for tokens, passwords, and card numbers.",
+      description: "Redact replaces the covered pixels in the exported PNG with 100% opaque fills (Solid, Stripes, Crosshatch, or Mosaic) in any custom color with Eyedropper support across macOS and Windows, so the original pixels aren't in the file you share. Large text can stay readable under Blur, so use Redact for tokens, passwords, and card numbers.",
       demoLabel: "Illustration: an API key under a solid Redact block",
     },
     thumbnail: {
@@ -107,12 +107,13 @@ export const en = {
     },
     moreTitle: "Also included",
     more: [
+      { title: "Multi-monitor spanning capture", description: "Freeze all displays together and drag selections seamlessly across Retina and standard-DPI monitors." },
       { title: "Crop in the editor", description: "Non-destructive, with handles." },
       { title: "Arrows, shapes, pen, and highlight", description: "With text labels and undo and redo." },
       { title: "Numbered steps", description: "They count up by themselves, for guides and bug reports." },
       { title: "Blur", description: "For anything that only needs to fade into the background." },
       { title: "Eyedropper", description: "An 11×11 pixel loupe and one-click HEX copy." },
-      { title: "Persistent History", description: "v1.0.1 keeps up to 50 saved captures across relaunches on macOS and Windows, including the Microsoft Store." },
+      { title: "Persistent History", description: "Keeps up to 50 saved captures across relaunches on macOS and Windows, including the Microsoft Store." },
     ],
   },
   setup: {
@@ -136,7 +137,7 @@ export const en = {
       { name: "Price", eisen: "Free", macos: "Included", cleanshot: "$35 once with 1 year of updates, or Pro from $10/month", shottr: "Free with reminders after 30 days; $12 once; license required for commercial use" },
       { name: "Source code", eisen: "Open (MIT)", macos: "Closed", cleanshot: "Closed", shottr: "Closed" },
       { name: "Account or license key", eisen: "None", macos: "None", cleanshot: "License key", shottr: "Paid tiers only" },
-      { name: "Cover sensitive content", eisen: "Solid Redact and Blur", macos: "Basic markup", cleanshot: "Pixelate and Blur", shottr: "Pixelate or remove" },
+      { name: "Cover sensitive content", eisen: "Redact (4 opaque patterns + color) and Blur", macos: "Basic markup", cleanshot: "Pixelate and Blur", shottr: "Pixelate or remove" },
       { name: "Text recognition (OCR)", eisen: "On device", macos: "Live Text", cleanshot: "On device", shottr: "Yes" },
       { name: "Cloud upload", eisen: "None", macos: "None", cleanshot: "Optional CleanShot Cloud", shottr: "Optional S3 upload" },
       { name: "Screen recording", eisen: "No", macos: "Yes", cleanshot: "Yes", shottr: "Not listed" },
@@ -178,7 +179,7 @@ export const en = {
       },
       {
         q: "How do I update to newer versions of EiSen?",
-        a: "Windows installations from Microsoft Store receive Store-managed updates. The direct NSIS installer and macOS DMG do not include an auto-updater; download newer direct releases from GitHub or eisen.a302.link.",
+        a: "Windows installations from the Microsoft Store receive Store-managed updates automatically. Direct macOS DMG and Windows NSIS builds include a signed in-app updater (latest.json, verified with Minisign) with an optional daily check you can toggle in Settings plus manual Check for updates… in the tray or Settings.",
       },
     ],
   },
@@ -232,7 +233,7 @@ export const en = {
       {
         icon: "⚡",
         title: "Fast Capture with Rust",
-        desc: "Built with Rust and Tauri v2, EiSen freezes the display under your cursor and opens the selection overlay right away.",
+        desc: "Built with Rust and Tauri v2, EiSen freezes all active monitors together so you can crop one screen or drag seamlessly across mixed-DPI displays.",
       },
       {
         icon: "🔤",
@@ -252,7 +253,7 @@ export const en = {
       {
         icon: "🎯",
         title: "Numbered Steps, Blur & Redact",
-        desc: "Create beautiful bug reports and visual guides with auto-incrementing ① ② ③ step badges, Gaussian blur, and a solid Redact block for secrets.",
+        desc: "Create clear bug reports and visual guides with auto-incrementing ① ② ③ step badges, Gaussian blur, and 4 opaque Redact patterns (Solid, Stripes, Crosshatch, Mosaic) with custom color.",
       },
       {
         icon: "🎨",

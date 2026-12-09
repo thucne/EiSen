@@ -19,7 +19,7 @@ const comparisonRows = [
   { feature: 'Price', eisen: 'Free (MIT open source)', cleanshot: '$35 once with 1 year of updates ($19/year to renew), or Pro from $10/month' },
   { feature: 'Cloud', eisen: 'None: no upload feature', cleanshot: 'Optional CleanShot Cloud, not required to use the app' },
   { feature: 'Text OCR', eisen: 'On device (Apple Vision on macOS; Windows.Media.Ocr on Windows)', cleanshot: 'On device' },
-  { feature: 'Cover sensitive content', eisen: 'Solid Redact and Blur', cleanshot: 'Pixelate and Blur' },
+  { feature: 'Cover sensitive content', eisen: 'Redact (4 opaque patterns + custom color) and Blur', cleanshot: 'Pixelate and Blur' },
   { feature: 'Screen recording', eisen: 'No', cleanshot: 'Yes, with a video editor' },
   { feature: 'Scrolling capture', eisen: 'No', cleanshot: 'Yes' },
   { feature: 'Download Package Size', eisen: `${macDownloadSize} macOS DMG / ${windowsDirectDownloadSize} Windows NSIS fallback; Store package varies`, cleanshot: 'Varies by release' },
@@ -67,7 +67,7 @@ const faqs = [
         </h1>
 
         <p class="text-base sm:text-xl text-slate-300 max-w-3xl mx-auto font-normal leading-relaxed">
-          If you don't need recording or cloud sharing, you may not need to pay. EiSen gives you screen capture, numbered steps, blur, a pixel loupe, and on-device OCR on macOS and Windows, free and open source.
+          If you don't need recording or cloud sharing, you may not need to pay. EiSen gives you multi-monitor screen capture, numbered steps, customizable redaction, blur, a pixel loupe, and on-device OCR on macOS and Windows, free and open source.
         </p>
 
         <!-- CTA Buttons -->

@@ -7,7 +7,7 @@ const windowsDirectVersion = releaseMetadata.windowsDirect.version;
 export const vi = {
   meta: {
     title: "EiSen — Ứng Dụng Chụp Màn Hình & Chú Thích Miễn Phí Cho Mac & Windows | Offline & Mã Nguồn Mở",
-    description: "Ứng dụng chụp màn hình miễn phí, mã nguồn mở cho Mac: cắt ảnh, chú thích, che thông tin bí mật và lấy chữ bằng OCR ngay trên máy. Không tài khoản, không telemetry. Có bản Windows 10/11 trên Microsoft Store.",
+    description: "Ứng dụng chụp ảnh nhiều màn hình miễn phí, mã nguồn mở cho Mac và Windows: kéo xuyên màn hình, chú thích, che thông tin bí mật và OCR ngay trên máy. Không tài khoản, không telemetry. Có bản Windows 10/11 trên Microsoft Store.",
     keywords: "chụp màn hình mac windows miễn phí, screenshot mac free, ứng dụng chụp màn hình windows 11, phần mềm chụp ảnh màn hình thay thế snipping tool, thay thế cleanshot x, thay thế sharex, mac screenshot ocr, windows ocr screenshot",
     ogTitle: "EiSen — Chụp Màn Hình & Chú Thích Miễn Phí Cho Mac & Windows | Ngoại Tuyến",
     ogDescription: "Chụp, che thông tin, rồi thả vào đâu cũng được. Miễn phí, mã nguồn mở, và không có gì rời khỏi máy Mac của bạn.",
@@ -68,7 +68,7 @@ export const vi = {
     network: {
       value: "0",
       label: "yêu cầu mạng",
-      sub: "Khi chụp, lưu, OCR và đổi cài đặt. Không telemetry, không tài khoản.",
+      sub: "Khi chụp, lưu, OCR và đổi cài đặt. Bản tải trực tiếp chỉ kiểm tra latest.json trên GitHub khi bật trong Cài đặt; bản Microsoft Store hoàn toàn không gọi mạng.",
       link: "Đọc chính sách bảo mật",
     },
     license: {
@@ -79,12 +79,12 @@ export const vi = {
     },
   },
   features: {
-    title: "Mới trong 1.0, dành cho khoảnh khắc ngay sau khi chụp.",
+    title: "Xây dựng cho khoảnh khắc ngay sau khi chụp.",
     macOnly: "macOS",
     bothPlatforms: "macOS và Windows",
     redact: {
       title: "Che thông tin bí mật thật sự",
-      description: "Che đặc thay các pixel bị che trong file PNG xuất ra bằng một khối kín, nên pixel gốc không còn trong file bạn chia sẻ. Chữ lớn vẫn có thể đọc được dưới Làm mờ, vì vậy hãy dùng Che đặc cho mã khóa, mật khẩu và số thẻ.",
+      description: "Công cụ Che (Redact) thay các pixel bên dưới trong file PNG xuất ra bằng lớp che kín 100% với 4 mẫu (Đặc, Sọc chéo, Caro, Mosaic) và màu che tùy chọn kèm ống nhỏ mắt trên cả macOS lẫn Windows, nên pixel gốc không còn trong file bạn chia sẻ. Chữ lớn vẫn có thể đọc được dưới Làm mờ, vì vậy hãy dùng Che cho mã khóa, mật khẩu và số thẻ.",
       demoLabel: "Minh họa: mã khóa API nằm dưới khối Che đặc",
     },
     thumbnail: {
@@ -107,12 +107,13 @@ export const vi = {
     },
     moreTitle: "Và còn có",
     more: [
+      { title: "Chụp kéo xuyên nhiều màn hình", description: "Đóng băng mọi màn hình cùng lúc và kéo khung chọn mượt mà qua cả màn hình Retina lẫn màn hình thường." },
       { title: "Cắt ảnh trong trình sửa", description: "Không phá ảnh gốc, có tay kéo." },
       { title: "Mũi tên, hình khối, bút và tô sáng", description: "Kèm ghi chú chữ, hoàn tác và làm lại." },
       { title: "Đánh số bước", description: "Tự tăng dần, tiện cho tài liệu hướng dẫn và báo lỗi." },
       { title: "Làm mờ", description: "Cho những gì chỉ cần lùi về phía sau." },
       { title: "Bắt màu", description: "Kính lúp 11×11 pixel, sao chép mã HEX chỉ với một cú bấm." },
-      { title: "Lịch sử bền vững", description: "v1.0.1 giữ tối đa 50 ảnh đã lưu sau khi khởi động lại trên macOS và Windows, bao gồm cả bản Microsoft Store." },
+      { title: "Lịch sử bền vững", description: "Giữ tối đa 50 ảnh đã lưu sau khi khởi động lại trên macOS và Windows, bao gồm cả bản Microsoft Store." },
     ],
   },
   setup: {
@@ -136,7 +137,7 @@ export const vi = {
       { name: "Giá", eisen: "Miễn phí", macos: "Có sẵn", cleanshot: "$35 một lần kèm 1 năm cập nhật, hoặc Pro từ $10/tháng", shottr: "Miễn phí, có nhắc mua sau 30 ngày; $12 một lần; dùng thương mại cần giấy phép" },
       { name: "Mã nguồn", eisen: "Mở (MIT)", macos: "Đóng", cleanshot: "Đóng", shottr: "Đóng" },
       { name: "Tài khoản hoặc license key", eisen: "Không", macos: "Không", cleanshot: "License key", shottr: "Chỉ với bản trả phí" },
-      { name: "Che nội dung nhạy cảm", eisen: "Che đặc và Làm mờ", macos: "Vẽ cơ bản", cleanshot: "Pixel hóa và Làm mờ", shottr: "Pixel hóa hoặc xóa" },
+      { name: "Che nội dung nhạy cảm", eisen: "Che (4 mẫu kín + chọn màu) và Làm mờ", macos: "Vẽ cơ bản", cleanshot: "Pixel hóa và Làm mờ", shottr: "Pixel hóa hoặc xóa" },
       { name: "Nhận diện chữ (OCR)", eisen: "Ngay trên máy", macos: "Live Text", cleanshot: "Ngay trên máy", shottr: "Có" },
       { name: "Tải lên cloud", eisen: "Không có", macos: "Không có", cleanshot: "Tùy chọn CleanShot Cloud", shottr: "Tùy chọn tải lên S3" },
       { name: "Quay màn hình", eisen: "Không", macos: "Có", cleanshot: "Có", shottr: "Không thấy liệt kê" },
@@ -178,7 +179,7 @@ export const vi = {
       },
       {
         q: "Làm thế nào để cập nhật khi EiSen có phiên bản mới?",
-        a: "Các bản cài Windows từ Microsoft Store được Store tự quản lý cập nhật. Bộ cài NSIS trực tiếp và DMG macOS không có auto-updater; khi cần bản trực tiếp mới, hãy tải từ GitHub Releases hoặc eisen.a302.link.",
+        a: "Các bản cài Windows từ Microsoft Store được Store tự quản lý cập nhật. Bản tải trực tiếp macOS DMG và Windows NSIS tích hợp trình cập nhật có chữ ký (latest.json, xác minh bằng Minisign) với tùy chọn kiểm tra hằng ngày trong Cài đặt và nút Kiểm tra cập nhật… trên khay hệ thống hoặc Cài đặt.",
       },
     ],
   },
@@ -232,7 +233,7 @@ export const vi = {
       {
         icon: "⚡",
         title: "Chụp Nhanh, Viết Bằng Rust",
-        desc: "Xây dựng trên Rust và Tauri v2, EiSen đóng băng màn hình dưới con trỏ và mở lớp chọn vùng ngay.",
+        desc: "Xây dựng trên Rust và Tauri v2, EiSen đóng băng tất cả màn hình cùng lúc để bạn cắt trong một màn hoặc kéo chọn xuyên nhiều màn hình mixed-DPI.",
       },
       {
         icon: "🔤",
@@ -251,8 +252,8 @@ export const vi = {
       },
       {
         icon: "🎯",
-        title: "Đánh Số Bước, Làm Mờ & Che Đặc",
-        desc: "Tạo tài liệu hướng dẫn và báo cáo bug đẹp mắt với con dấu bước tự tăng ① ② ③, làm mờ Gaussian và khối Che đặc cho thông tin bí mật.",
+        title: "Đánh Số Bước, Làm Mờ & Che Kín",
+        desc: "Tạo tài liệu hướng dẫn và báo cáo bug đẹp mắt với con dấu bước tự tăng ① ② ③, làm mờ Gaussian và 4 mẫu Che kín 100% (Đặc, Sọc chéo, Caro, Mosaic) kèm chọn màu.",
       },
       {
         icon: "🎨",
