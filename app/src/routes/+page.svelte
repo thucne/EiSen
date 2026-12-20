@@ -1,41 +1,37 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
-  import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+  import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import * as api from "$lib/api";
   import logoMark from "$lib/assets/eisen-mark-reversed.svg";
-  import { history } from "$lib/history";
-  import { i18n, initLang } from "$lib/i18n";
+  import LibraryPanel from "$lib/library/LibraryPanel.svelte";
+  import { libraryLabels } from "$lib/library/labels";
+  import { i18n, initLang, lang } from "$lib/i18n";
   import Toast from "$lib/components/Toast.svelte";
   import {
     Camera,
-    Copy,
-    Edit3,
-    History,
-    ImageOff,
     Keyboard,
     RefreshCw,
     Settings,
-    Trash2,
+    Timer,
   } from "@lucide/svelte";
 
   const t = $derived($i18n);
 
   let status = $state<string | null>(null);
   let cfg = $state<api.AppConfig | null>(null);
-  let thumbs = $state<Record<string, string>>({});
+  const l = $derived(libraryLabels[$lang]);
+  let timerOpen = $state(false);
   let toast = $state<{
     message: string;
     kind: "ok" | "err";
     sticky?: boolean;
   } | null>(null);
   let permissionOk = $state(true);
-  let appVersion = $state<string>("0.2.6");
+  let appVersion = $state<string | null>(null);
   let updaterStatus = $state<api.UpdaterStatus | null>(null);
   let dismissedUpdateVersion = $state<string | null>(null);
-  let historyRevision = 0;
-  let historyEventRevision = 0;
 
   function probePermission() {
     api.screenPermission()
@@ -77,53 +73,6 @@
     const unHotkeyWarning = listen<string>("hotkey-warning", (e) => {
       showHotkeyWarning(e.payload);
     });
-    let disposed = false;
-    let unHistory: (() => void) | undefined;
-    const applyHistory = (paths: string[]) => {
-      history.set(paths);
-      // Fire-and-forget: any failed fetch just leaves the card on the styled
-      // placeholder below. Policy: the renderer only ever displays
-      // server-managed temp/appcache artifacts — the original save_dir
-      // path sits OUTSIDE the asset scope and must never be used as a URL.
-      Promise.all(
-        paths.map((p) =>
-          api
-            .getThumbnail(p)
-            .then((t) => {
-              thumbs[p] = t;
-            })
-            .catch(() => {}),
-        ),
-      );
-    };
-    void listen<string[]>("history", (e) => {
-      historyEventRevision += 1;
-      historyRevision += 1;
-      applyHistory(e.payload);
-    })
-      .then((unlisten) => {
-        if (disposed) {
-          unlisten();
-          return;
-        }
-        unHistory = unlisten;
-        // Query only after the event subscription is installed. If a newer
-        // save/removal event wins the race with this IPC response, keep it.
-        const requestedRevision = historyRevision;
-        void api
-          .getHistory()
-          .then((paths) => {
-            if (
-              !disposed &&
-              historyRevision === requestedRevision &&
-              Array.isArray(paths)
-            ) {
-              applyHistory(paths);
-            }
-          })
-          .catch(() => {});
-      })
-      .catch(() => {});
     const unS = listen("settings", () => {
       void goto("/settings");
     });
@@ -139,8 +88,6 @@
       void handleManualUpdateCheck();
     });
     return () => {
-      disposed = true;
-      unHistory?.();
       void unS.then((fn) => fn());
       void unHotkey.then((fn) => fn());
       void unHotkeyWarning.then((fn) => fn());
@@ -172,62 +119,8 @@
     }
   }
 
-  function reopen(path: string) {
-    status = null;
-    api.openInEditor(path).catch((err) => {
-      status = `${t.settings.reopenFailed}: ${String(err)}`;
-    });
-  }
-
   function showToast(message: string, kind: "ok" | "err") {
     toast = { message, kind };
-  }
-
-  async function copyCard(path: string) {
-    try {
-      await api.copyPath(path);
-      showToast(t.toasts.copied, "ok");
-    } catch (err) {
-      showToast(String(err), "err");
-    }
-  }
-
-  // Gallery-only removal: the PNG stays on disk. Optimistic update with
-  // rollback so the card never lags behind the user's click.
-  function removeCard(path: string) {
-    status = null;
-    const prev = $history;
-    const removedIndex = prev.indexOf(path);
-    const eventRevisionAtRemoval = historyEventRevision;
-    historyRevision += 1;
-    history.update((list) => list.filter((p) => p !== path));
-    api.removeHistory(path).catch((err) => {
-      const current = $history;
-      if (
-        removedIndex >= 0 &&
-        historyEventRevision === eventRevisionAtRemoval &&
-        !current.includes(path)
-      ) {
-        const nextNeighbor = prev
-          .slice(Math.max(removedIndex + 1, 0))
-          .find((candidate) => current.includes(candidate));
-        const previousNeighbor = prev
-          .slice(0, Math.max(removedIndex, 0))
-          .reverse()
-          .find((candidate) => current.includes(candidate));
-        const restored = [...current];
-        if (nextNeighbor) {
-          restored.splice(restored.indexOf(nextNeighbor), 0, path);
-        } else if (previousNeighbor) {
-          restored.splice(restored.indexOf(previousNeighbor) + 1, 0, path);
-        } else {
-          restored.splice(Math.min(Math.max(removedIndex, 0), restored.length), 0, path);
-        }
-        history.set(restored);
-        historyRevision += 1;
-      }
-      status = `${t.settings.removeFailed}: ${String(err)}`;
-    });
   }
 
   function captureNow() {
@@ -236,8 +129,13 @@
     });
   }
 
-  function basename(path: string): string {
-    return path.split(/[\\/]/).pop() ?? path;
+  async function captureAfter(seconds: number) {
+    timerOpen = false;
+    try {
+      await invoke("cmd_capture_after", { seconds });
+    } catch (error) {
+      showToast(String(error), "err");
+    }
   }
 </script>
 
@@ -317,6 +215,20 @@
         <Camera size={16} />
         <span>{t.settings.captureNow}</span>
       </button>
+      <div class="timer-control">
+        <button class="btn-secondary timer-button" type="button" aria-label={l.captureTimer} aria-expanded={timerOpen} onclick={() => { timerOpen = !timerOpen; }}>
+          <Timer size={16} />
+        </button>
+        {#if timerOpen}
+          <div class="timer-options">
+            {#each [3, 5, 10] as seconds (seconds)}
+              <button type="button" onclick={() => void captureAfter(seconds)}>
+                {l.seconds.replace("{n}", String(seconds))}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
       <button class="btn-secondary" onclick={() => void goto("/settings")}>
         <Settings size={16} />
         <span>{t.settings.openSettings}</span>
@@ -342,64 +254,11 @@
     </div>
   </section>
 
-  <!-- History Gallery Section -->
-  <section class="history-section">
-    <div class="section-header">
-      <div class="section-title">
-        <History size={18} />
-        <h2>{t.settings.historyTitle}</h2>
-      </div>
-      <span class="count-badge">{t.hub.itemCount.replace("{n}", String($history.length))}</span>
-    </div>
-
-    {#if $history.length > 0}
-      <div class="history-grid">
-        {#each $history as path (path)}
-          <div class="history-card animate-slide">
-            <button type="button" class="thumb-wrap" onclick={() => reopen(path)}>
-              {#if thumbs[path]}
-                <img src={convertFileSrc(thumbs[path])} alt="" />
-              {:else}
-                <div class="thumb-placeholder"><ImageOff size={28} /></div>
-              {/if}
-              <div class="overlay-hover">
-                <Edit3 size={24} />
-              </div>
-            </button>
-            <div class="card-info">
-              <span class="filename" title={path}>{basename(path)}</span>
-              <div class="card-actions">
-                <button class="icon-btn" data-tip={t.hub.reopen} aria-label={t.hub.reopen} onclick={() => reopen(path)}>
-                  <Edit3 size={14} />
-                </button>
-                <button class="icon-btn" data-tip={t.hub.copyToClipboard} aria-label={t.hub.copyToClipboard} onclick={() => copyCard(path)}>
-                  <Copy size={14} />
-                </button>
-                <button
-                  class="icon-btn"
-                  data-tip={t.hub.removeFromGallery}
-                  aria-label={t.hub.removeFromGallery}
-                  onclick={() => removeCard(path)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {:else}
-      <div class="empty-state">
-        <Camera size={48} class="empty-icon" />
-        <p class="empty-title">{t.settings.emptyHistory}</p>
-        <p class="empty-desc">{t.hub.emptyDesc}</p>
-      </div>
-    {/if}
-
-    {#if status}
-      <div class="status-alert">{status}</div>
-    {/if}
-  </section>
+  <LibraryPanel
+    copied={() => showToast(t.toasts.copied, "ok")}
+    fail={(message) => showToast(message, "err")}
+  />
+  {#if status}<div class="status-alert" role="alert">{status}</div>{/if}
 
   {#if toast}
     <Toast
@@ -421,10 +280,15 @@
     overflow-y: auto;
   }
 
+  :global(body):has(.hub-container) {
+    min-height: 100vh;
+    background: rgba(15, 16, 21, 0.93);
+  }
+
   .hub-container {
     max-width: 860px;
     margin: 0 auto;
-    padding: 40px 24px;
+    padding: 24px;
   }
 
   .permission-banner {
@@ -587,11 +451,11 @@
   }
 
   .shortcut-banner {
-    margin-top: 28px;
+    margin-top: 16px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 20px 24px;
+    padding: 12px 18px;
     border-radius: 16px;
     background: rgba(22, 24, 34, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -631,171 +495,27 @@
     font-weight: 600;
   }
 
-  .history-section {
-    margin-top: 36px;
-  }
-
-  .section-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 18px;
-  }
-
-  .section-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: #f8fafc;
-  }
-
-  .section-title h2 {
-    font-size: 16px;
-    font-weight: 600;
-    margin: 0;
-  }
-
-  .count-badge {
-    font-size: 12px;
-    color: #64748b;
-    background: rgba(255, 255, 255, 0.05);
-    padding: 3px 10px;
-    border-radius: 999px;
-  }
-
-  .history-grid {
+  .timer-control { position: relative; }
+  .timer-button { padding: 0 10px; }
+  .timer-options {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 16px;
-  }
-
-  .history-card {
-    border-radius: 12px;
-    background: rgba(22, 24, 34, 0.75);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    overflow: hidden;
-    transition: all 0.2s ease;
-  }
-
-  .history-card:hover {
-    border-color: rgba(255, 255, 255, 0.2);
-    transform: translateY(-2px);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  }
-
-  .thumb-wrap {
-    position: relative;
-    width: 100%;
-    height: 130px;
-    background: #000;
-    cursor: pointer;
-    overflow: hidden;
-    border: none;
-    padding: 0;
-    display: block;
-  }
-
-  .thumb-wrap img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .thumb-placeholder {
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #64748b;
-    background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(168, 85, 247, 0.12));
-  }
-
-  .overlay-hover {
+    min-width: max-content;
     position: absolute;
-    inset: 0;
-    background: rgba(99, 102, 241, 0.4);
-    backdrop-filter: blur(4px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #ffffff;
-    opacity: 0;
-    transition: opacity 0.18s ease;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 2;
+    background: var(--bg-card, #1a1c28);
+    border: 1px solid var(--border, #394052);
+    border-radius: 8px;
+    padding: 4px;
   }
-
-  .thumb-wrap:hover .overlay-hover {
-    opacity: 1;
+  .timer-options button {
+    color: inherit;
+    text-align: left;
+    padding: 6px 8px;
+    border-radius: 5px;
   }
-
-  .card-info {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 12px;
-    background: rgba(18, 20, 29, 0.9);
-  }
-
-  .filename {
-    flex: 1 1 auto;
-    min-width: 0;
-    margin-right: 8px;
-    font-size: 12px;
-    font-weight: 500;
-    color: #cbd5e1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .card-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    flex-shrink: 0;
-  }
-
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
-    background: transparent;
-    color: #94a3b8;
-  }
-
-  .icon-btn:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #ffffff;
-  }
-
-  .empty-state {
-    text-align: center;
-    padding: 60px 20px;
-    background: rgba(22, 24, 34, 0.4);
-    border: 1px dashed rgba(255, 255, 255, 0.1);
-    border-radius: 16px;
-  }
-
-  :global(.empty-icon) {
-    color: #475569;
-    margin-bottom: 12px;
-  }
-
-  .empty-title {
-    font-size: 15px;
-    font-weight: 600;
-    color: #cbd5e1;
-    margin: 0;
-  }
-
-  .empty-desc {
-    font-size: 13px;
-    color: #64748b;
-    margin: 4px 0 0;
-  }
+  .timer-options button:hover { background: rgba(255, 255, 255, 0.12); }
 
   .status-alert {
     margin-top: 16px;

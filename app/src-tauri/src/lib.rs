@@ -1,6 +1,11 @@
 pub mod core;
 pub mod domain;
 pub mod platform;
+mod library;
+mod pins;
+mod tools;
+mod scroll;
+mod recognition;
 
 use crate::core::capture::{self, CaptureOrchestrator, CaptureSession};
 use crate::core::history::CaptureHistory;
@@ -153,33 +158,25 @@ fn cmd_get_config(app: tauri::AppHandle) -> Result<AppConfig, String> {
     Ok(app_config(&app))
 }
 
-/// Pure assembly of the shared path-validator allowlist: save_dir + session-
-/// history entries ([`crate::domain::path_guard::session_temp_dir`] is ALWAYS
-/// implicit inside [`crate::domain::path_guard::ensure_allowed`]). Kept pure so tests can
-/// pin the exact root shape every path-taking command enforces.
-fn validator_roots(save_dir: std::path::PathBuf, history: Vec<String>) -> Vec<std::path::PathBuf> {
-    let mut roots = vec![save_dir];
-    roots.extend(history.into_iter().map(std::path::PathBuf::from));
-    roots
-}
-
+/// Reopen only registered captures and files owned by live app surfaces.
+/// A save directory can contain arbitrary unrelated images.
 fn validate_capture_file(
     app: &tauri::AppHandle,
     requested: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
-    let history = app
-        .state::<Arc<Mutex<CaptureHistory>>>()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .validated_capture_path(requested);
-    let roots = validator_roots(
-        app_config(app).save_dir,
-        history.into_iter().map(|path| path.to_string_lossy().into_owned()).collect(),
-    );
-    let path = crate::domain::path_guard::ensure_allowed(requested, &roots)?;
-    if !path.is_file() {
-        return Err("the capture file is unavailable".to_string());
+    let registered = app.state::<Arc<Mutex<CaptureHistory>>>().lock()
+        .unwrap_or_else(|e| e.into_inner()).validated_capture_path(requested);
+    if let Some(path) = registered {
+        return crate::domain::path_guard::ensure_allowed(requested, &[path]);
     }
+    let orch = app.state::<Arc<CaptureOrchestrator>>();
+    if !(orch.preview_matches(requested)
+        || orch.committed_path(None).is_ok_and(|p| p == requested)
+        || pins::owns_pin(app, requested)) {
+        return Err("This image is no longer available".into());
+    }
+    let path = crate::domain::path_guard::ensure_allowed(requested, &[])?;
+    if !path.is_file() { return Err("The image is unavailable".into()); }
     Ok(path)
 }
 
@@ -371,11 +368,15 @@ async fn cmd_copy_editor(
     orchestrator: State<'_, Arc<CaptureOrchestrator>>,
 ) -> Result<(), String> {
     let path = editor_pin_path(orchestrator.inner())?;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(true);
+    let preview_source = source_app.clone();
     let app_for_copy = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("failed to read capture image: {e}"))?;
-        keep_preview(&app_for_copy, &bytes);
-        output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())
+        keep_preview(&app_for_copy, &bytes, preview_source);
+        output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())?;
+        library::record_copy(&app_for_copy, &bytes, source_app.as_deref());
+        Ok::<(), String>(())
     })
     .await
     .map_err(|e| format!("copy task failed: {e}"))??;
@@ -390,16 +391,19 @@ async fn cmd_save_editor(
     orchestrator: State<'_, Arc<CaptureOrchestrator>>,
 ) -> Result<SaveResult, String> {
     let path = editor_pin_path(orchestrator.inner())?;
-    let dir = app_config(&app).save_dir;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(true);
+    let preview_source = source_app.clone();
+    let config = app_config(&app);
+    let dir = config.save_dir;
     let app_for_preview = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("failed to read capture image: {e}"))?;
-        keep_preview(&app_for_preview, &bytes);
-        output::save_image(&dir, &naming::default_filename(), &bytes).map_err(|e| e.to_string())
+        keep_preview(&app_for_preview, &bytes, preview_source);
+        output::save_image(&dir, &naming::filename(&config.filename_template), &bytes).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("save task failed: {e}"))??;
-    push_history(&app, saved.to_string_lossy());
+    library::record_saved(&app, &saved, source_app.as_deref());
     sound::play(SoundEffect::Save, app_config(&app).play_sounds);
     Ok(SaveResult { path: saved })
 }
@@ -411,17 +415,20 @@ async fn cmd_copy_and_save_editor(
     orchestrator: State<'_, Arc<CaptureOrchestrator>>,
 ) -> Result<SaveResult, String> {
     let path = editor_pin_path(orchestrator.inner())?;
-    let dir = app_config(&app).save_dir;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(true);
+    let preview_source = source_app.clone();
+    let config = app_config(&app);
+    let dir = config.save_dir;
     let app_for_copy = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("failed to read capture image: {e}"))?;
-        keep_preview(&app_for_copy, &bytes);
+        keep_preview(&app_for_copy, &bytes, preview_source);
         output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())?;
-        output::save_image(&dir, &naming::default_filename(), &bytes).map_err(|e| e.to_string())
+        output::save_image(&dir, &naming::filename(&config.filename_template), &bytes).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("copy-and-save task failed: {e}"))??;
-    push_history(&app, saved.to_string_lossy());
+    library::record_saved(&app, &saved, source_app.as_deref());
     sound::play(SoundEffect::Save, app_config(&app).play_sounds);
     Ok(SaveResult { path: saved })
 }
@@ -506,7 +513,8 @@ pub(crate) fn build_main_window<M: tauri::Manager<tauri::Wry>>(
     let window = configure_surface_window(
         WebviewWindowBuilder::new(manager, "main", WebviewUrl::App("/".into()))
             .title("EiSen")
-            .inner_size(800.0, 600.0)
+            .inner_size(990.0, 710.0)
+            .min_inner_size(680.0, 480.0)
             .visible(visible)
             .skip_taskbar(true),
     )
@@ -689,17 +697,13 @@ async fn cmd_open_in_editor(
     committed: Option<bool>,
 ) -> Result<(), String> {
     let _claim = claim_capture_action(orchestrator.inner())?;
+    if app.get_webview_window("scroll").is_some() {return Err("Finish scrolling capture first".into());}
     if committed.unwrap_or(false) {
         orchestrator.committed_path(Some(&path))?;
         capture::hide_all_overlays(&app);
         sound::play(SoundEffect::Shutter, app_config(&app).play_sounds);
         return show_editor(&app, orchestrator.inner()).map_err(|e| e.to_string());
     }
-    // IPC trust boundary: custom commands bypass Tauri capability gating, so
-    // the renderer-supplied path must pass the explicit root allowlist
-    // (save_dir + history entries; temp stays implicit inside ensure_allowed)
-    // before the orchestrator touches it. The hub legitimately sends
-    // previously-SAVED paths from save_dir, which the extra roots keep working.
     let allowed = validate_capture_file(&app, std::path::Path::new(&path))?;
     if capture::all_overlay_windows(&app)
         .iter()
@@ -709,8 +713,17 @@ async fn cmd_open_in_editor(
             "a capture is in progress; finish or cancel it before reopening".to_string(),
         );
     }
+    let source = app.state::<Arc<Mutex<CaptureHistory>>>().lock()
+        .unwrap_or_else(|e| e.into_inner()).library_entries().find(|e|e.path == path)
+        .and_then(|e|e.library.source_app.clone())
+        .or_else(|| pins::pin_source(&allowed))
+        .or_else(|| orchestrator.preview_source(&allowed));
     let capture = Arc::clone(orchestrator.inner());
-    tauri::async_runtime::spawn_blocking(move || capture.reopen(&allowed))
+    tauri::async_runtime::spawn_blocking(move || {
+        capture.reopen(&allowed)?;
+        capture.set_source(source);
+        Ok::<(),String>(())
+    })
         .await
         .map_err(|e| format!("reopen task failed: {e}"))??;
     show_editor(&app, &orchestrator).map_err(|e| e.to_string())
@@ -749,11 +762,14 @@ async fn cmd_copy(
     // Decode + clipboard write run together in spawn_blocking. Splitting the
     // clipboard onto the main thread would require exporting decode_image from
     // output.rs (out of scope); the plugin is invoked from the blocking pool.
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(false);
+    let preview_source = source_app.clone();
     let app_for_copy = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("failed to read capture image: {e}"))?;
         output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())?;
-        keep_preview(&app_for_copy, &bytes);
+        keep_preview(&app_for_copy, &bytes, preview_source);
+        library::record_copy(&app_for_copy, &bytes, source_app.as_deref());
         Ok::<(), String>(())
     })
     .await
@@ -789,18 +805,21 @@ async fn cmd_save(
 ) -> Result<SaveResult, String> {
     let _claim = claim_capture_action(orchestrator.inner())?;
     let path = orchestrator.committed_path(capture_path.as_deref())?;
-    let dir = app_config(&app).save_dir;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(false);
+    let preview_source = source_app.clone();
+    let config = app_config(&app);
+    let dir = config.save_dir;
     let app_for_preview = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("failed to read capture image: {e}"))?;
-        let saved = output::save_image(&dir, &naming::default_filename(), &bytes)
+        let saved = output::save_image(&dir, &naming::filename(&config.filename_template), &bytes)
             .map_err(|e| e.to_string())?;
-        keep_preview(&app_for_preview, &bytes);
+        keep_preview(&app_for_preview, &bytes, preview_source);
         Ok::<_, String>(saved)
     })
     .await
     .map_err(|e| format!("save task failed: {e}"))??;
-    push_history(&app, saved.to_string_lossy());
+    library::record_saved(&app, &saved, source_app.as_deref());
     sound::play(SoundEffect::Save, app_config(&app).play_sounds);
     capture::restore_editor_after_capture(&app, orchestrator.inner());
     Ok(SaveResult { path: saved })
@@ -817,17 +836,20 @@ async fn cmd_copy_and_save(
     let (path, _, _) = orchestrator
         .last()
         .ok_or_else(|| "no capture in progress; commit a region first".to_string())?;
-    let dir = app_config(&app).save_dir;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(false);
+    let preview_source = source_app.clone();
+    let config = app_config(&app);
+    let dir = config.save_dir;
     let app_for_copy = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("failed to read capture image: {e}"))?;
-        keep_preview(&app_for_copy, &bytes);
+        keep_preview(&app_for_copy, &bytes, preview_source);
         output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())?;
-        output::save_image(&dir, &naming::default_filename(), &bytes).map_err(|e| e.to_string())
+        output::save_image(&dir, &naming::filename(&config.filename_template), &bytes).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("copy-and-save task failed: {e}"))??;
-    push_history(&app, saved.to_string_lossy());
+    library::record_saved(&app, &saved, source_app.as_deref());
     sound::play(SoundEffect::Save, app_config(&app).play_sounds);
     Ok(SaveResult { path: saved })
 }
@@ -835,10 +857,14 @@ async fn cmd_copy_and_save(
 /// Copy custom rasterized image bytes (base image + annotations) to clipboard.
 #[tauri::command]
 async fn cmd_copy_bytes(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(true);
+    let preview_source = source_app.clone();
     let app_for_copy = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        keep_preview(&app_for_copy, &bytes);
-        output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())
+        keep_preview(&app_for_copy, &bytes, preview_source);
+        output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())?;
+        library::record_copy(&app_for_copy, &bytes, source_app.as_deref());
+        Ok::<(), String>(())
     })
     .await
     .map_err(|e| format!("copy-bytes task failed: {e}"))??;
@@ -849,15 +875,18 @@ async fn cmd_copy_bytes(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<(), Str
 /// Save custom rasterized image bytes (base image + annotations) to disk.
 #[tauri::command]
 async fn cmd_save_bytes(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<SaveResult, String> {
-    let dir = app_config(&app).save_dir;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(true);
+    let preview_source = source_app.clone();
+    let config = app_config(&app);
+    let dir = config.save_dir;
     let app_for_preview = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        keep_preview(&app_for_preview, &bytes);
-        output::save_image(&dir, &naming::default_filename(), &bytes).map_err(|e| e.to_string())
+        keep_preview(&app_for_preview, &bytes, preview_source);
+        output::save_image(&dir, &naming::filename(&config.filename_template), &bytes).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("save-bytes task failed: {e}"))??;
-    push_history(&app, saved.to_string_lossy());
+    library::record_saved(&app, &saved, source_app.as_deref());
     sound::play(SoundEffect::Save, app_config(&app).play_sounds);
     Ok(SaveResult { path: saved })
 }
@@ -868,16 +897,19 @@ async fn cmd_copy_and_save_bytes(
     app: tauri::AppHandle,
     bytes: Vec<u8>,
 ) -> Result<SaveResult, String> {
-    let dir = app_config(&app).save_dir;
+    let source_app = app.state::<Arc<CaptureOrchestrator>>().source_app(true);
+    let preview_source = source_app.clone();
+    let config = app_config(&app);
+    let dir = config.save_dir;
     let app_for_copy = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        keep_preview(&app_for_copy, &bytes);
+        keep_preview(&app_for_copy, &bytes, preview_source);
         output::copy_image(&app_for_copy, &bytes).map_err(|e| e.to_string())?;
-        output::save_image(&dir, &naming::default_filename(), &bytes).map_err(|e| e.to_string())
+        output::save_image(&dir, &naming::filename(&config.filename_template), &bytes).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("copy-and-save-bytes task failed: {e}"))??;
-    push_history(&app, saved.to_string_lossy());
+    library::record_saved(&app, &saved, source_app.as_deref());
     sound::play(SoundEffect::Save, app_config(&app).play_sounds);
     Ok(SaveResult { path: saved })
 }
@@ -962,20 +994,6 @@ async fn cmd_extract_text_bytes(bytes: Vec<u8>) -> Result<String, String> {
     text
 }
 
-/// Record a capture id (its persisted image path) in the session history.
-fn push_history(app: &tauri::AppHandle, id: std::borrow::Cow<'_, str>) {
-    let state = app.state::<Arc<Mutex<CaptureHistory>>>();
-    let mut history = state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    history.push(id.into_owned());
-    if let Err(error) = history.persist() {
-        eprintln!("[eisen] failed to persist capture history: {error}");
-    }
-    drop(history);
-    emit_history(app);
-}
-
 /// Re-publish the current history to the main window, mirroring the tray's
 /// `show_history` emit behavior: entries whose file no longer exists are
 /// dropped and the payload stays a `string[]` of paths (newest first).
@@ -1014,6 +1032,7 @@ fn cmd_remove_history(app: tauri::AppHandle, path: String) -> Result<(), String>
     if !result {
         return Err(format!("not in history: {path}"));
     }
+    library::reconcile_library(&app);
     emit_history(&app);
     Ok(())
 }
@@ -1091,11 +1110,11 @@ fn thumbnail_enabled(app: &tauri::AppHandle) -> bool {
 
 /// Keep an exported image for the thumbnail. Failing only costs the preview:
 /// the plain confirmation still appears.
-fn keep_preview(app: &tauri::AppHandle, bytes: &[u8]) {
+fn keep_preview(app: &tauri::AppHandle, bytes: &[u8], source: Option<String>) {
     if !thumbnail_enabled(app) {
         return;
     }
-    if let Err(e) = app.state::<Arc<CaptureOrchestrator>>().keep_preview(bytes) {
+    if let Err(e) = app.state::<Arc<CaptureOrchestrator>>().keep_preview(bytes, source) {
         eprintln!("[eisen] thumbnail preview failed: {e}");
     }
 }
@@ -1321,7 +1340,17 @@ fn cmd_start_preview_drag(
 /// Show a saved capture in Finder or File Explorer.
 #[tauri::command]
 fn cmd_reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let path = validate_capture_file(&app, std::path::Path::new(&path))?;
+    // A deliberately private save is absent from History. Reveal only a
+    // regular PNG in the configured directory, never an arbitrary path.
+    let requested = std::path::Path::new(&path);
+    let path = validate_capture_file(&app, requested).or_else(|_| {
+        let dir = app_config(&app).save_dir;
+        if requested.parent() != Some(dir.as_path()) || !requested.extension().is_some_and(|s|s=="png")
+            || !requested.symlink_metadata().is_ok_and(|m|m.is_file()) {
+            return Err("Unavailable file".to_string());
+        }
+        crate::domain::path_guard::ensure_allowed(requested, &[dir])
+    })?;
     #[cfg(target_os = "macos")]
     return platform::mac_adapter::reveal_in_file_manager(&path);
     #[cfg(target_os = "windows")]
@@ -1468,7 +1497,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(orchestrator)
-        .manage(Arc::new(Mutex::new(CaptureHistory::new(50))))
+        .manage(Arc::new(Mutex::new(CaptureHistory::new(library::MAX_LIBRARY_ITEMS))))
         .manage(Arc::new(Mutex::new(HotkeyNotices::default())))
         .manage(Arc::new(core::updater::UpdaterManager::new()));
 
@@ -1507,7 +1536,7 @@ let builder = builder;
 
             let mut cfg = app_config(app.handle());
             match app_history_path(app.handle()) {
-                Ok(path) => match CaptureHistory::load_or_migrate(&path, &cfg.save_dir, 50) {
+                Ok(path) => match CaptureHistory::load_or_migrate(&path, &cfg.save_dir, library::MAX_LIBRARY_ITEMS) {
                     Ok(history) => {
                         *app
                             .state::<Arc<Mutex<CaptureHistory>>>()
@@ -1520,11 +1549,13 @@ let builder = builder;
                             .state::<Arc<Mutex<CaptureHistory>>>()
                             .lock()
                             .unwrap_or_else(|e| e.into_inner()) =
-                            CaptureHistory::with_persistence_path(50, path);
+                            CaptureHistory::new(library::MAX_LIBRARY_ITEMS);
                     }
                 },
                 Err(error) => eprintln!("[eisen] failed to locate capture history: {error}"),
             }
+            library::reconcile_library(app.handle());
+            library::schedule_indexing(app.handle());
             let startup_monitors = app.available_monitors().unwrap_or_default();
             let overlay_count = startup_monitors.len().max(1);
             for idx in 0..overlay_count {
@@ -1616,6 +1647,14 @@ let builder = builder;
         })
         .on_window_event(|window, event| {
             match event {
+                tauri::WindowEvent::Destroyed if window.label().starts_with("pin-") => pins::cleanup_pin(window.label()),
+                tauri::WindowEvent::Destroyed if window.label() == "scroll" => scroll::closed(window.app_handle()),
+                tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
+                    if matches!(window.label(), "main" | "editor") => {
+                    if let Some(path) = paths.first() {
+                        tools::dropped(window.app_handle().clone(), path.clone());
+                    }
+                }
                 tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                     let _ = window.hide();
                     api.prevent_close();
@@ -1638,6 +1677,30 @@ let builder = builder;
             }
         })
         .invoke_handler(tauri::generate_handler![
+            library::cmd_library_list,
+            library::cmd_library_update_settings,
+            library::cmd_library_update_item,
+            library::cmd_library_update_collection,
+            library::cmd_library_trash,
+            library::cmd_library_thumbnail,
+            library::cmd_library_preview,
+            pins::cmd_pin_image,
+            pins::cmd_pin_file,
+            pins::cmd_pin_edit,
+            pins::cmd_pin_close,
+            pins::cmd_pin_resize,
+            pins::cmd_pin_opacity,
+            pins::cmd_pin_click_through,
+            pins::cmd_pin_recover,
+            pins::cmd_pin_drag,
+            tools::cmd_import_image,
+            tools::cmd_apply_annotations,
+            tools::cmd_capture_after,
+            tools::cmd_window_list,
+            tools::cmd_capture_window,
+            scroll::cmd_start_scroll,
+            scroll::cmd_scroll_step,
+            scroll::cmd_scroll_finish,
             cmd_begin_capture,
             cmd_overlay_mounted,
             cmd_commit_region,
@@ -1665,6 +1728,8 @@ let builder = builder;
             cmd_extract_text,
             cmd_extract_editor_text,
             cmd_extract_text_bytes,
+            recognition::cmd_recognize,
+            recognition::cmd_write_text,
             cmd_remove_history,
             cmd_hotkey_error,
             cmd_hotkey_warning,
@@ -1750,8 +1815,8 @@ mod tests {
     }
 
     /// THE path-command GATE: a renderer-supplied path only reaches disk
-    /// after passing ensure_allowed against the build_validator_roots shape
-    /// (save_dir + history entries). Saved captures stay readable; arbitrary
+    /// after passing ensure_allowed against an exact history entry
+    /// Saved captures stay readable while arbitrary
     /// paths outside every root are rejected with `path not allowed`.
     #[test]
     fn path_allowlist_accepts_saved_and_rejects_outside_paths() {
@@ -1761,7 +1826,7 @@ mod tests {
         let saved = save_dir.join("EiSen_20260826_120000.png");
         std::fs::write(&saved, b"png").expect("write saved capture");
 
-        let roots = validator_roots(save_dir, vec![saved.to_string_lossy().into_owned()]);
+        let roots = vec![saved.clone()];
 
         let got = crate::domain::path_guard::ensure_allowed(
             std::path::Path::new(saved.to_str().expect("utf8 path")),
@@ -1770,7 +1835,7 @@ mod tests {
         .expect("a saved capture under save_dir must stay allowed");
         assert_eq!(got, std::fs::canonicalize(&saved).expect("canonicalize"));
 
-        let secret = scratch.join("secret.png");
+        let secret = save_dir.join("secret.png");
         std::fs::write(&secret, b"png").expect("write outside file");
         let err = crate::domain::path_guard::ensure_allowed(
             std::path::Path::new(secret.to_str().expect("utf8 path")),

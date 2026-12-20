@@ -5,7 +5,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { Copy, Download, Edit3, ScanText, X } from "@lucide/svelte";
   import Toast from "$lib/components/Toast.svelte";
-  import { i18n, initLang } from "$lib/i18n";
+  import { i18n, initLang, lang } from "$lib/i18n";
   import { showFeedback, type CaptureSession, type SaveResult } from "$lib/api";
 
   import {
@@ -24,6 +24,9 @@
     type Point,
     type Rect,
   } from "$lib/overlay/geometry";
+  import { drawQuickMarks, rasterizeQuickMarks, type QuickMark, type QuickTool } from "$lib/overlay/annotations";
+  import { quickTools, overlayLabels } from "$lib/overlay/labels";
+  import WindowPicker from "$lib/components/WindowPicker.svelte";
   import { takeHintShowing } from "$lib/overlay/hintBudget";
 
   /** Minimum confirmable selection. Below this, the drag is treated as a
@@ -161,6 +164,64 @@
   let lastPointer = $state<Point>({ x: 0, y: 0 });
   let shiftDown = $state(false);
   let spaceDown = $state(false);
+  let tool = $state<QuickTool | null>(null);
+  let marks = $state<QuickMark[]>([]);
+  let redoMarks = $state<QuickMark[]>([]);
+  let draft = $state<QuickMark | null>(null);
+  let drawingMark = false;
+  let textAt = $state<Point | null>(null);
+  let textValue = $state("");
+  let markCanvas = $state<HTMLCanvasElement | null>(null);
+  let canvasWidth = $state(1920);
+  let canvasHeight = $state(1080);
+  let marksApplied = false;
+  let pickingWindow = $state(false);
+  let help = $state(false);
+
+  $effect(() => {
+    const canvas = markCanvas;
+    const display = currentDisplay;
+    void canvasWidth; void canvasHeight;
+    const all = draft ? [...marks, draft] : marks;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawQuickMarks(ctx, all, display.virtualRect, canvas.width, canvas.height);
+  });
+
+  function focusText(node: HTMLInputElement) { node.focus(); }
+  function resetMarks() {
+    tool = null; marks = []; redoMarks = []; draft = null; drawingMark = false;
+    textAt = null; textValue = ""; marksApplied = false; help = false; pickingWindow = false;
+  }
+  function syncMarks() {
+    if (allDisplays.length > 1) void emit("overlay-quick-marks", {
+      sessionId, sourceDisplayIndex: displayIndex, marks: $state.snapshot(marks), draft: draft ? $state.snapshot(draft) : null, tool
+    }).catch(() => {});
+  }
+  function addMark(mark: QuickMark) {
+    marks = [...marks, mark]; redoMarks = []; marksApplied = false; syncMarks();
+  }
+  function undoMark() {
+    if (!marks.length || committed) return;
+    redoMarks = [...redoMarks, marks[marks.length - 1]];
+    marks = marks.slice(0, -1); syncMarks();
+  }
+  function redoMark() {
+    if (!redoMarks.length || committed) return;
+    marks = [...marks, redoMarks[redoMarks.length - 1]];
+    redoMarks = redoMarks.slice(0, -1); syncMarks();
+  }
+  function chooseTool(next: QuickTool) {
+    if (committed) return;
+    tool = tool === next ? null : next;
+    textAt = null; draft = null; syncMarks();
+  }
+  function finishText() {
+    if (textAt && textValue.trim()) addMark({ tool: "text", start: textAt, end: textAt, text: textValue.trim() });
+    textAt = null; textValue = "";
+  }
   let syncRafId: number | null = null;
 
   const currentDisplay = $derived.by<OverlayDisplay>(() => {
@@ -213,6 +274,8 @@
   });
 
   let t = $derived($i18n);
+  let labels = $derived(overlayLabels($lang));
+  function toolLabel(tool: QuickTool) { return t.tools[tool === "rect" ? "rectangle" : tool]; }
   let toast = $state<{ message: string; kind: "ok" | "err" } | null>(null);
   let captureReadyAt = 0;
   let loggedFirstPointer = false;
@@ -240,6 +303,14 @@
 
   let toolbarEl = $state<HTMLElement | null>(null);
   let toolbarWidth = $state(320);
+
+  $effect(() => {
+    const el = toolbarEl;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => { toolbarWidth = el.offsetWidth; });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   const showToolbar = $derived.by(() => {
     if (!activeVirtualRect || !(selectionConfirmed || activeVirtualRect.width > 20)) return false;
@@ -291,6 +362,7 @@
 
   function clearOverlayState() {
     cancelPendingSyncRaf();
+    resetMarks();
     imageSrc = null;
     committed = null;
     sourcePath = null;
@@ -331,8 +403,8 @@
     }
   }
 
-  async function commit(rect: Rect, target: "editor" | "copy" | "save" | "ocr") {
-    if (pending) return;
+  async function commit(rect: Rect, target: "editor" | "copy" | "save" | "ocr" | "pin" | "scroll") {
+    if (pending || (target === "scroll" && (marks.length || draft || textAt))) return;
     const version = captureVersion;
     pending = true;
     try {
@@ -342,15 +414,26 @@
       const session = committed ?? await invoke<CaptureSession>("cmd_commit_region", {
         rect,
         openEditor: false,
-        holdEditor: target === "editor",
+        holdEditor: target === "editor" || target === "scroll",
         ...(sourcePath ? { sourcePath } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(sessionId && anchorDisplayId ? { anchorDisplayId } : {}),
       });
       if (version !== captureVersion) return;
       committed = session;
+      if (marks.length && !marksApplied) {
+        const bytes = await rasterizeQuickMarks(convertFileSrc(session.path), $state.snapshot(marks), rect);
+        await invoke("cmd_apply_annotations", { capturePath: session.path, bytes: Array.from(bytes) });
+        marksApplied = true;
+      }
       const source = { capturePath: session.path };
-      if (target === "copy") {
+      if (target === "pin") {
+        await invoke("cmd_pin_image", { capturePath: session.path });
+        await hideOverlay();
+      } else if (target === "scroll") {
+        await invoke("cmd_start_scroll", source);
+        const old = sessionId; clearOverlayState(); emitOverlayReset(old);
+      } else if (target === "copy") {
         await invoke("cmd_copy", source);
         if (version !== captureVersion) return;
         await hideOverlay();
@@ -427,7 +510,7 @@
   }
 
   function beginMove(e: PointerEvent) {
-    if (e.button !== 0 || !selectionConfirmed || pending || committed) return;
+    if (tool || e.button !== 0 || !selectionConfirmed || pending || committed) return;
     e.stopPropagation();
     e.preventDefault();
     interaction = "moving";
@@ -449,7 +532,18 @@
       void cancelCapture();
       return;
     }
-    if (committed || (e.target as HTMLElement).closest(".floating-toolbar")) return;
+    if ((e.target as HTMLElement).closest(".floating-toolbar, .quick-text, .quick-help, .quick-extra, .quick-picker, button, input")) return;
+    if (tool && selectionConfirmed && activeVirtualRect && !committed) {
+      const pt = localToVirtual({ x: e.clientX, y: e.clientY }, currentDisplay);
+      const r = activeVirtualRect;
+      if (pt.x < r.left || pt.y < r.top || pt.x > r.left + r.width || pt.y > r.top + r.height) return;
+      if (tool === "text") { textAt = pt; textValue = ""; return; }
+      drawingMark = true;
+      draft = { tool, start: pt, end: pt };
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      syncMarks(); return;
+    }
+    if (committed) return;
 
     const virtualPt = localToVirtual({ x: e.clientX, y: e.clientY }, currentDisplay);
     interaction = "drawing";
@@ -464,6 +558,12 @@
   }
 
   function onPointerMove(e: PointerEvent) {
+    if (drawingMark && draft && activeVirtualRect) {
+      const p = localToVirtual({ x: e.clientX, y: e.clientY }, currentDisplay);
+      const r = activeVirtualRect;
+      draft = { ...draft, end: { x: Math.max(r.left, Math.min(r.left + r.width, p.x)), y: Math.max(r.top, Math.min(r.top + r.height, p.y)) } };
+      syncMarks(); return;
+    }
     if (interaction === "idle") return;
     shiftDown = e.shiftKey;
     const k = currentDisplay.cssPerVirtual > 0 ? currentDisplay.cssPerVirtual : 1;
@@ -479,6 +579,7 @@
   }
 
   function onPointerUp(e: PointerEvent) {
+    if (drawingMark && draft) { const mark = draft; drawingMark = false; draft = null; addMark(mark); return; }
     if (interaction === "idle") return;
     const wasDrawing = interaction === "drawing";
     const wasResizing = interaction === "resizing";
@@ -514,6 +615,21 @@
 
   function onKeyDown(e: KeyboardEvent) {
     if (pending) return;
+    if ((e.target as HTMLElement)?.closest?.(".quick-text")) {
+      if (e.key === "Enter") { e.preventDefault(); finishText(); }
+      else if (e.key === "Escape") { e.preventDefault(); textAt = null; }
+      return;
+    }
+    if (pickingWindow) { if (e.key === "Escape" || e.key.toLowerCase() === "w") { e.preventDefault(); pickingWindow = false; } return; }
+    if (e.key === "Escape" && help) { help = false; return; }
+    if (e.key === "Escape" && tool) { tool = null; draft = null; syncMarks(); return; }
+    if (e.key === "?") { e.preventDefault(); help = !help; return; }
+    if (e.key.toLowerCase() === "w" && !selectionConfirmed && interaction === "idle") { e.preventDefault(); pickingWindow = true; return; }
+    if (selectionConfirmed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault(); if (e.shiftKey) redoMark(); else undoMark(); return;
+    }
+    if (selectionConfirmed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redoMark(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape") {
       e.preventDefault();
       void cancelCapture();
@@ -547,7 +663,12 @@
     }
     if (activeVirtualRect && (selectionConfirmed || activeVirtualRect.width >= 10)) {
       const key = e.key.toLowerCase();
-      if (key === "enter" || key === "c") {
+      const quick = quickTools.find(item => item.key === key);
+      if (quick && selectionConfirmed) {
+        e.preventDefault(); chooseTool(quick.tool); return;
+      }
+      if (key === "p") { e.preventDefault(); void commit(activeVirtualRect, "pin"); }
+      else if (key === "enter" || key === "c") {
         e.preventDefault();
         void commit(activeVirtualRect, "copy");
       } else if (key === "s") {
@@ -569,6 +690,7 @@
   }
 
   onMount(() => {
+    canvasWidth = window.innerWidth; canvasHeight = window.innerHeight;
     let disposed = false;
     let unsubs: UnlistenFn[] = [];
     let currentWindowLabel = "";
@@ -591,6 +713,7 @@
           return;
         }
         cancelPendingSyncRaf();
+        resetMarks();
         captureVersion += 1;
         sourcePath = ready.path;
         sessionId = ready.sessionId;
@@ -675,6 +798,10 @@
         }
       }, windowTarget),
 
+      listen<{ sessionId: string | null; sourceDisplayIndex: number; marks: QuickMark[]; draft: QuickMark | null; tool: QuickTool | null }>("overlay-quick-marks", ({ payload }) => {
+        if (payload.sessionId !== sessionId || payload.sourceDisplayIndex === displayIndex) return;
+        marks = payload.marks; draft = payload.draft; tool = payload.tool;
+      }),
       listen<SelectionSyncPayload>("overlay-selection-sync", ({ payload }) => {
         if (!payload || typeof payload !== "object") return;
         if (payload.sessionId !== sessionId || payload.sourceDisplayIndex === displayIndex) return;
@@ -715,7 +842,8 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={onKeyDown} onkeyup={onKeyUp} />
+<svelte:window onkeydowncapture={onKeyDown} onkeyup={onKeyUp}
+  onresize={() => { canvasWidth = window.innerWidth; canvasHeight = window.innerHeight; }} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
@@ -724,6 +852,7 @@
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
+  onpointercancel={() => { if (drawingMark) { drawingMark = false; draft = null; syncMarks(); } }}
   oncontextmenu={(e) => {
     e.preventDefault();
     void cancelCapture();
@@ -778,14 +907,26 @@
       onpointerdown={beginMove}
       ondblclick={() => commit(activeVirtualRect, "copy")}
     >
+      {#if !tool}
       <div class="handle nw" onpointerdown={(e) => beginResize(e, "nw")}></div>
       <div class="handle ne" onpointerdown={(e) => beginResize(e, "ne")}></div>
       <div class="handle sw" onpointerdown={(e) => beginResize(e, "sw")}></div>
       <div class="handle se" onpointerdown={(e) => beginResize(e, "se")}></div>
+      {/if}
     </div>
   {:else if activeVirtualRect}
     <!-- Selection lies entirely on other display(s): keep this display dimmed -->
     <div class="dimmer-box" style="inset:0"></div>
+  {/if}
+
+  {#if activeVirtualRect && localSlice && (marks.length || draft)}
+    <canvas bind:this={markCanvas} width={canvasWidth} height={canvasHeight} class="quick-canvas"
+      style="clip-path:inset({localSlice.top}px {Math.max(0, canvasWidth - localSlice.left - localSlice.width)}px {Math.max(0, canvasHeight - localSlice.top - localSlice.height)}px {localSlice.left}px)"></canvas>
+  {/if}
+  {#if textAt}
+    {@const local = virtualToLocalRect({ left: textAt.x, top: textAt.y, width: 1, height: 1 }, currentDisplay)}
+    <input class="quick-text" style="left:{local.left}px;top:{local.top}px" placeholder={labels.text} bind:value={textValue}
+      use:focusText onblur={finishText} />
   {/if}
 
   <!-- Dimension Tooltip Badge (rendered on one display only) -->
@@ -819,6 +960,17 @@
         <X size={15} />
       </button>
 
+      <div class="divider"></div>
+      {#each quickTools as item}
+        <button type="button" class="action-btn" class:chosen={tool === item.tool}
+          title="{toolLabel(item.tool)} ({item.key.toUpperCase()})" aria-label="{toolLabel(item.tool)} ({item.key.toUpperCase()})"
+          onclick={() => chooseTool(item.tool)}>{item.symbol}</button>
+      {/each}
+      <button class="action-btn" title={t.actions.undo} aria-label={t.actions.undo} disabled={!marks.length || !!committed} onclick={undoMark}>↶</button>
+      <button class="action-btn" title={t.actions.redo} aria-label={t.actions.redo} disabled={!redoMarks.length || !!committed} onclick={redoMark}>↷</button>
+      <button class="action-btn" title={labels.pin + " (P)"} aria-label={labels.pin + " (P)"} disabled={pending} onclick={() => commit(activeVirtualRect, "pin")}>⚑</button>
+      <button class="action-btn" title={labels.scroll} aria-label={labels.scroll} disabled={pending || !!marks.length} onclick={() => commit(activeVirtualRect, "scroll")}>↕</button>
+      <button class="action-btn" title={labels.help + " (?)"} aria-label={labels.help + " (?)"} onclick={() => help = !help}>?</button>
       <div class="divider"></div>
 
       <button
@@ -869,6 +1021,22 @@
     </div>
   {/if}
 
+  {#if pickingWindow}
+    <div class="quick-picker"><WindowPicker display={currentDisplay} onclose={() => pickingWindow = false}
+      ondone={() => { pickingWindow = false; const old = sessionId; clearOverlayState(); emitOverlayReset(old); }} /></div>
+  {:else if imageSrc && isCursorDisplay && !activeVirtualRect}
+    <button class="quick-extra" onclick={() => pickingWindow = true}>{labels.window} (W)</button>
+    <button class="quick-extra help-trigger" onclick={() => help = !help}>?</button>
+  {/if}
+  {#if help}
+    <div class="quick-help">
+      <strong>{labels.shortcuts}</strong>
+      <p>{labels.drawing}</p>
+      <p>{labels.actions}</p>
+      <p>{labels.undo}</p>
+      <button onclick={() => help = false}>{t.actions.close}</button>
+    </div>
+  {/if}
   {#if toast}
     <Toast message={toast.message} kind={toast.kind} onexpire={() => (toast = null)} />
   {/if}
@@ -895,6 +1063,13 @@
     overflow: hidden;
   }
 
+  .quick-canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:8; }
+  .quick-text { position:absolute; z-index:30; color:white; background:#181a24; border:1px solid #6366f1; padding:5px; }
+  .action-btn.chosen { background:#5355ae; }
+  .quick-extra, .quick-help { position:absolute; z-index:30; color:white; background:#181a24; border:1px solid #555; border-radius:8px; padding:8px 12px; }
+  .quick-extra { bottom:24px; left:24px; }
+  .help-trigger { left:155px; }
+  .quick-help { top:20px; right:20px; font:13px sans-serif; cursor:default; }
   .ready-dim {
     position: absolute;
     inset: 0;

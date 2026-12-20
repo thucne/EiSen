@@ -162,6 +162,7 @@ static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct PreviewState {
+    source: Option<String>,
     current: Option<PathBuf>,
     active_drags: HashMap<PathBuf, usize>,
 }
@@ -217,6 +218,9 @@ pub struct CaptureOrchestrator {
     editor_pin: Mutex<Option<(PathBuf, LogicalRect, f64)>>,
     /// Editor window was visible and has been hidden for an in-flight capture.
     editor_suspended: AtomicBool,
+    source: Mutex<Option<String>>,
+    editor_source: Mutex<Option<String>>,
+    exclusions: Mutex<crate::tools::Exclusions>,
     last_region: Mutex<Option<LastRegion>>,
     target_display: Mutex<Option<DisplayGeometry>>,
     mounted_overlays: Mutex<HashSet<String>>,
@@ -239,6 +243,9 @@ impl CaptureOrchestrator {
             live_session: Mutex::new(None),
             editor_pin: Mutex::new(None),
             editor_suspended: AtomicBool::new(false),
+            source: Mutex::default(),
+            editor_source: Mutex::default(),
+            exclusions: Mutex::default(),
             last_region: Mutex::new(None),
             target_display: Mutex::new(None),
             mounted_overlays: Mutex::new(HashSet::new()),
@@ -381,7 +388,12 @@ impl CaptureOrchestrator {
 
     /// Keep `bytes` as the thumbnail image, replacing the previous one. It is
     /// named like a saved capture because a drag hands this file to other apps.
-    pub fn keep_preview(&self, bytes: &[u8]) -> Result<(), String> {
+    pub fn preview_source(&self, path: &Path) -> Option<String> {
+        let state = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+        if state.current.as_deref() == Some(path) { state.source.clone() } else { None }
+    }
+
+    pub fn keep_preview(&self, bytes: &[u8], source: Option<String>) -> Result<(), String> {
         let dir = preview_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = crate::core::output::save_image(
@@ -393,6 +405,7 @@ impl CaptureOrchestrator {
         restrict_permissions(&path);
         let old = {
             let mut state = self.preview.lock().unwrap_or_else(|e| e.into_inner());
+            state.source = source;
             let old = state.current.replace(path);
             old.filter(|path| !state.active_drags.contains_key(path))
         };
@@ -651,6 +664,9 @@ impl CaptureOrchestrator {
         } else {
             rect
         };
+        if let Some(source)=self.exclusions.lock().unwrap_or_else(|e|e.into_inner()).blocked_source(effective_rect) {
+            self.set_source(Some(source));
+        }
         let out = temp_capture_path("region");
 
         let crop_started = Instant::now();
@@ -740,6 +756,15 @@ impl CaptureOrchestrator {
     }
 
     /// Copy the live capture to a file `start` and `cancel` will not delete.
+    pub fn source_app(&self, editor: bool) -> Option<String> {
+        let source = if editor { &self.editor_source } else { &self.source };
+        source.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set_source(&self, source: Option<String>) {
+        *self.source.lock().unwrap_or_else(|e| e.into_inner()) = source;
+    }
+
     pub fn pin_from_last(&self) -> Result<(), String> {
         let Some((src, rect, scale)) = self.last() else {
             return Err("no capture session; commit a region first".to_string());
@@ -750,6 +775,7 @@ impl CaptureOrchestrator {
         let out = temp_capture_path("editor");
         std::fs::copy(&src, &out).map_err(|e| format!("failed to pin editor capture: {e}"))?;
         restrict_permissions(&out);
+        *self.editor_source.lock().unwrap_or_else(|e| e.into_inner()) = self.source_app(false);
         let old = self.lock_pin().replace((out, rect, scale));
         if let Some((path, _, _)) = old {
             if path != src {
@@ -862,6 +888,7 @@ impl CaptureOrchestrator {
         std::fs::copy(src, &out).map_err(|e| format!("failed to copy capture: {e}"))?;
         restrict_permissions(&out);
         let (w, h) = png_dimensions(&out).unwrap_or((1, 1));
+        self.set_source(None);
         self.busy.store(false, Ordering::SeqCst);
         let old = self.lock_last().replace((
             out.clone(),
@@ -1118,6 +1145,9 @@ fn begin_capture_on(
     let Some(_claim) = TriggerClaimGuard::acquire(&orchestrator) else {
         return Err("a capture trigger is already being processed".to_string());
     };
+    if app.get_webview_window("scroll").is_some() {
+        return Err("Finish scrolling capture first".into());
+    }
     let existing_overlays = all_overlay_windows(app);
     if orchestrator.is_busy() {
         if existing_overlays
@@ -1151,6 +1181,8 @@ fn begin_capture_on(
     }
     #[cfg(target_os = "macos")]
     crate::platform::mac_adapter::remember_previous_app();
+    orchestrator.set_source(crate::tools::frontmost_app());
+    *orchestrator.exclusions.lock().unwrap_or_else(|e|e.into_inner())=crate::tools::Exclusions::snapshot(app);
     hide_editor_for_capture(app, &orchestrator);
     // A confirmation still on screen must not land in the new capture.
     if let Some(feedback) = app.get_webview_window("feedback") {
@@ -1594,7 +1626,8 @@ mod tests {
         o.start().unwrap();
         let session = o.finish(region()).unwrap();
         let bytes = std::fs::read(&session.path).unwrap();
-        o.keep_preview(&bytes).unwrap();
+        o.keep_preview(&bytes, Some("TestApp".into())).unwrap();
+        assert_eq!(o.preview_source(&o.preview().unwrap()).as_deref(), Some("TestApp"));
         let first = o.preview().unwrap();
         assert!(o.begin_preview_drag("/tmp/not-the-current-preview.png").is_none());
         let drag_lease = o.begin_preview_drag(first.to_str().unwrap()).unwrap();
@@ -1602,7 +1635,8 @@ mod tests {
         assert!(!session.path.exists(), "start deletes the previous capture");
         assert!(first.is_file(), "an active drag keeps the preview alive");
 
-        o.keep_preview(&bytes).unwrap();
+        o.keep_preview(&bytes, Some("TestApp".into())).unwrap();
+        assert_eq!(o.preview_source(&o.preview().unwrap()).as_deref(), Some("TestApp"));
         let second = o.preview().unwrap();
         assert!(first.is_file(), "replacing a preview preserves an active drag file");
         assert!(!o.clear_preview_if(first.to_str().unwrap()));

@@ -28,7 +28,7 @@
   const t = $derived($i18n);
 
   let cfg = $state<api.AppConfig | null>(null);
-  let appVersion = $state<string>("0.2.6");
+  let appVersion = $state<string>("");
   let isWindows = $state(false);
   let updaterStatus = $state<api.UpdaterStatus | null>(null);
   let toast = $state<{
@@ -103,6 +103,7 @@
 
   function configPatch(previous: api.AppConfig, next: api.AppConfig): Partial<api.AppConfig> {
     const patch: Partial<api.AppConfig> = {};
+    if (previous.filename_template !== next.filename_template) patch.filename_template = next.filename_template;
     if (previous.lang !== next.lang) patch.lang = next.lang;
     if (previous.save_dir !== next.save_dir) patch.save_dir = next.save_dir;
     if (previous.launch_at_login !== next.launch_at_login) patch.launch_at_login = next.launch_at_login;
@@ -374,6 +375,16 @@
         <button class="btn-secondary" onclick={onChooseDir}>
           {t.settings.choose}
         </button>
+      </div>
+
+      <div class="setting-row">
+        <label class="row-label" for="filename">
+          <PenLine size={18} class="row-icon" />
+          <span>{t.settings.filename}</span>
+        </label>
+        <input class="custom-select" id="filename" maxlength="60" spellcheck="false"
+          placeholder={'EiSen_{date}_{time}'} value={cfg.filename_template ?? ""}
+          onchange={(e) => cfg && save({ ...cfg, filename_template: e.currentTarget.value })} />
       </div>
 
       <!-- Launch at login -->

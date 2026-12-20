@@ -26,6 +26,7 @@
     if (
       isWindowsUserAgent(navigator.userAgent) &&
       !path.startsWith("/overlay") &&
+      !path.startsWith("/pin") &&
       !path.startsWith("/feedback")
     ) {
       document.documentElement.classList.add("windows-surface");

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { convertFileSrc } from "@tauri-apps/api/core";
+  import { convertFileSrc, invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { FolderOpen, X } from "@lucide/svelte";
+  import { FolderOpen, Pin, X } from "@lucide/svelte";
   import { hideFeedback, openInEditor, revealPath, startPreviewDrag } from "$lib/api";
   import { i18n, initLang } from "$lib/i18n";
 
@@ -371,6 +371,17 @@
     wheelResetTimer = setTimeout(settleWheelSwipe, WHEEL_GESTURE_IDLE_MS);
   }
 
+  async function pinPreview() {
+    const current = feedback;
+    if (!current?.preview) return;
+    try {
+      await invoke("cmd_pin_image", { capturePath: current.preview });
+      if (feedback?.id === current.id) dismiss();
+    } catch (error) {
+      if (feedback?.id === current.id) feedback = { ...current, message: String(error), kind: "err" };
+    }
+  }
+
   async function openPreview() {
     pressedAt = null;
     pointerSamples = [];
@@ -471,6 +482,9 @@
       <span class="preview-stage">
         <img src={convertFileSrc(feedback.preview)} alt="" draggable="false" />
       </span>
+    </button>
+    <button type="button" class="close pin" aria-label={t.feedback.pin} title={t.feedback.pin} onclick={pinPreview}>
+      <Pin size={14} />
     </button>
     <button type="button" class="close" aria-label={t.feedback.dismiss} onclick={dismiss}>
       <X size={14} />
@@ -678,6 +692,7 @@
     opacity: 0;
   }
 
+  .close.pin { right: auto; left: 11px; }
   .thumbnail:hover .close,
   .close:focus-visible {
     opacity: 1;

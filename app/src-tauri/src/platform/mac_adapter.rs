@@ -1485,15 +1485,18 @@ extern "C" {}
 /// those, yet turns short Vietnamese into Thai, so it only runs as a fallback.
 #[cfg(target_os = "macos")]
 pub fn extract_text_from_image_path(path: &Path) -> Result<String, String> {
-    let text = recognize_text(path, false)?;
-    if !text.trim().is_empty() {
-        return Ok(text);
-    }
+    recognize_blocks(path).map(crate::recognition::plain)
+}
+
+#[cfg(target_os = "macos")]
+pub fn recognize_blocks(path: &Path) -> Result<Vec<crate::recognition::Block>, String> {
+    let lines = recognize_text(path, false)?;
+    if lines.iter().any(|b| !b.text.trim().is_empty()) { return Ok(lines); }
     recognize_text(path, true)
 }
 
 #[cfg(target_os = "macos")]
-fn recognize_text(path: &Path, detect_language: bool) -> Result<String, String> {
+fn recognize_text(path: &Path, detect_language: bool) -> Result<Vec<crate::recognition::Block>, String> {
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool};
     use objc2::{class, msg_send, sel};
@@ -1530,7 +1533,7 @@ fn recognize_text(path: &Path, detect_language: bool) -> Result<String, String> 
             let detects: Bool =
                 msg_send![&*req, respondsToSelector: sel!(setAutomaticallyDetectsLanguage:)];
             if !detects.as_bool() {
-                return Ok(String::new());
+                return Ok(Vec::new());
             }
             let _: () = msg_send![&*req, setAutomaticallyDetectsLanguage: Bool::YES];
         }
@@ -1551,7 +1554,7 @@ fn recognize_text(path: &Path, detect_language: bool) -> Result<String, String> 
 
         let results: *mut AnyObject = msg_send![&*req, results];
         if results.is_null() {
-            return Ok(String::new());
+            return Ok(Vec::new());
         }
 
         let count: usize = msg_send![results, count];
@@ -1567,12 +1570,16 @@ fn recognize_text(path: &Path, detect_language: bool) -> Result<String, String> 
                 let utf8: *const std::ffi::c_char = msg_send![text_ns, UTF8String];
                 if !utf8.is_null() {
                     let s = CStr::from_ptr(utf8).to_string_lossy().into_owned();
-                    extracted.push(s);
+                    let rect: objc2_foundation::NSRect = msg_send![obs, boundingBox];
+                    extracted.push(crate::recognition::Block {
+                        text:s, x:rect.origin.x, y:1.0 - rect.origin.y - rect.size.height,
+                        width:rect.size.width, height:rect.size.height, qr:false,
+                    });
                 }
             }
         }
 
-        Ok(extracted.join("\n"))
+        Ok(extracted)
     })
 }
 

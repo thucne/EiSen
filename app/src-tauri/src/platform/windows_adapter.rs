@@ -296,6 +296,11 @@ impl ScreenProvider for WindowsAdapter {
 /// Extract text from an image file using native Windows.Media.Ocr engine.
 #[cfg(target_os = "windows")]
 pub async fn extract_text_from_image_path(path: &Path) -> Result<String, String> {
+    recognize_blocks(path).await.map(crate::recognition::plain)
+}
+
+#[cfg(target_os = "windows")]
+pub async fn recognize_blocks(path: &Path) -> Result<Vec<crate::recognition::Block>, String> {
     use windows::Graphics::Imaging::BitmapDecoder;
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
@@ -346,17 +351,31 @@ pub async fn extract_text_from_image_path(path: &Path) -> Result<String, String>
         .Lines()
         .map_err(|e| format!("failed to get recognized lines: {e}"))?;
 
+    let width = f64::from(bitmap.PixelWidth().map_err(|e|e.to_string())?).max(1.);
+    let height = f64::from(bitmap.PixelHeight().map_err(|e|e.to_string())?).max(1.);
     let mut extracted = Vec::new();
     for line in lines {
         if let Ok(text) = line.Text() {
             let s = text.to_string();
             if !s.trim().is_empty() {
-                extracted.push(s);
+                let (mut x,mut y,mut right,mut bottom)=(width,height,0.0f64,0.0f64);
+                for word in line.Words().map_err(|e|e.to_string())? {
+                    let r = word.BoundingRect().map_err(|e|e.to_string())?;
+                    x=x.min(f64::from(r.X));
+                    y=y.min(f64::from(r.Y));
+                    right=right.max(f64::from(r.X+r.Width));
+                    bottom=bottom.max(f64::from(r.Y+r.Height));
+                }
+                if right>x && bottom>y {
+                    extracted.push(crate::recognition::Block{
+                        text:s,x:x/width,y:y/height,width:(right-x)/width,height:(bottom-y)/height,qr:false
+                    });
+                }
             }
         }
     }
 
-    Ok(extracted.join("\n"))
+    Ok(extracted)
 }
 
 #[cfg(not(target_os = "windows"))]

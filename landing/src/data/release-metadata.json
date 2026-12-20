@@ -1,6 +1,6 @@
 {
   "mac": {
-    "version": "1.2.1",
+    "version": "2.0.0",
     "assetName": "EiSen_{version}_aarch64.dmg",
     "sizeBytes": 6274332,
     "architecture": "Apple Silicon"
@@ -10,7 +10,7 @@
     "sizeBytes": null
   },
   "windowsDirect": {
-    "version": "1.2.1",
+    "version": "2.0.0",
     "assetName": "EiSen_{version}_x64-setup.exe",
     "sizeBytes": 3907901,
     "format": "NSIS",

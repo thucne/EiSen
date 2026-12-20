@@ -16,6 +16,7 @@ export type PenSmoothing = "Off" | "Medium" | "High";
 export interface AppConfig {
   lang: Lang;
   save_dir: string;
+  filename_template?: string;
   launch_at_login: boolean;
   hotkey: HotkeyPreset;
   play_sounds: boolean;

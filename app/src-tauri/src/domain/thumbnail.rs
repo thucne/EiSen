@@ -1,71 +1,92 @@
-//! Pure thumbnail generator for hub history cards.
-//!
-//! Decodes a capture image, downsamples it to at most [`THUMB_MAX_WIDTH`] px
-//! wide and stores the result as a PNG under a caller-provided cache
-//! directory. The cache key is `hex(DefaultHasher over the path string)` +
-//! the source's mtime in nanoseconds, so editing (or re-saving) a source
-//! invalidates its cached thumbnail automatically.
-//!
-//! No Tauri types here — this module stays unit-testable without a runtime.
+//! Bounded and versioned thumbnail/preview cache for verified captures.
 
-use std::collections::hash_map::DefaultHasher;
+use crate::core::history::{write_atomic, FileVersion};
+use std::collections::{hash_map::DefaultHasher, HashSet};
 use std::hash::{Hash, Hasher};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-/// Max thumbnail width in px (cards are ~220 logical px; 2x for Retina).
+/// Max thumbnail edge in px (cards are ~220 logical px; 2x for Retina).
 pub const THUMB_MAX_WIDTH: u32 = 440;
 
-/// Generate (or reuse) a cached thumbnail for `src` under `thumb_dir`.
-/// Cache key: hex(DefaultHasher over the path string) + "-" + mtime-nanos.
-/// Returns the absolute path of the cached thumbnail PNG.
-///
-/// Collision tolerance: the hash is a cache key, not a security boundary —
-/// a `DefaultHasher` collision would serve a wrong-but-valid image sized
-/// like a thumbnail, which is acceptable by design. The mtime suffix is the
-/// real invalidation signal.
-pub fn generate(src: &Path, thumb_dir: &Path) -> Result<PathBuf, String> {
-    let mtime_nanos = mtime_nanos(src)?;
-    let cache_path = thumb_dir.join(format!("{:x}-{}.png", path_hash(src), mtime_nanos));
+fn cache_prefix(src: &Path) -> String {
+    let mut hash = DefaultHasher::new();
+    src.hash(&mut hash);
+    format!("v2-{:016x}-", hash.finish())
+}
 
-    // Cache hit: never re-decode.
-    if cache_path.exists() {
+fn cache_key(src: &Path, version: &FileVersion, limit: u32) -> String {
+    format!("{}{}-{limit}.png", cache_prefix(src), version.key())
+}
+
+pub fn generate(src: &Path, thumb_dir: &Path) -> Result<PathBuf, String> {
+    generate_limited(src, thumb_dir, THUMB_MAX_WIDTH)
+}
+
+pub fn generate_limited(src: &Path, thumb_dir: &Path, limit: u32) -> Result<PathBuf, String> {
+    let version = FileVersion::read(src).ok_or_else(|| "the capture is unavailable".to_string())?;
+    let cache_path = thumb_dir.join(cache_key(src, &version, limit));
+    if std::fs::symlink_metadata(&cache_path).is_ok_and(|meta| meta.file_type().is_file()) {
         return Ok(cache_path);
     }
 
-    let img =
-        image::open(src).map_err(|e| format!("failed to decode {}: {e}", src.display()))?;
-    let (width, height) = (img.width(), img.height());
-    // Downsample only — never upscale small sources.
-    let target_w = width.min(THUMB_MAX_WIDTH);
-    let target_h = (((height as u64) * (target_w as u64)) / (width as u64)).max(1) as u32;
-    let thumb = image::imageops::thumbnail(&img, target_w, target_h);
-
-    std::fs::create_dir_all(thumb_dir)
-        .map_err(|e| format!("failed to create {}: {e}", thumb_dir.display()))?;
+    let mut reader = image::ImageReader::open(src).map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32768);
+    limits.max_image_height = Some(32768);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|error| format!("failed to read capture: {error}"))?;
+    let thumb = if image.width().max(image.height()) > limit {
+        image.thumbnail(limit, limit)
+    } else {
+        image
+    };
+    let mut bytes = Cursor::new(Vec::new());
     thumb
-        .save(&cache_path)
-        .map_err(|e| format!("failed to write {}: {e}", cache_path.display()))?;
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|error| format!("failed to encode thumbnail: {error}"))?;
+    if FileVersion::read(src).as_ref() != Some(&version) {
+        return Err("the capture changed while generating its thumbnail".into());
+    }
+    write_atomic(&cache_path, bytes.get_ref())?;
     Ok(cache_path)
 }
 
-/// Source mtime in nanoseconds since the Unix epoch; the cache-key suffix.
-fn mtime_nanos(src: &Path) -> Result<u128, String> {
-    let meta = std::fs::metadata(src)
-        .map_err(|e| format!("failed to stat {}: {e}", src.display()))?;
-    let modified = meta
-        .modified()
-        .map_err(|e| format!("failed to read mtime of {}: {e}", src.display()))?;
-    modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .map_err(|_| format!("mtime of {} predates the Unix epoch", src.display()))
-}
-
-/// Hash ONLY the path string (mtime travels alongside in the filename).
-fn path_hash(src: &Path) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    src.to_string_lossy().hash(&mut hasher);
-    hasher.finish()
+/// Remove only managed cache PNGs, including obsolete cache versions.
+pub fn prune<'a>(dir: &Path, paths: impl Iterator<Item = &'a Path>) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut keep = HashSet::new();
+    for path in paths {
+        if let Some(version) = FileVersion::read(path) {
+            keep.insert(cache_key(path, &version, THUMB_MAX_WIDTH));
+            keep.insert(cache_key(path, &version, 1600));
+        }
+    }
+    for file in files.flatten() {
+        let name = file.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name.strip_suffix(".png") else {
+            continue;
+        };
+        let managed = stem.strip_prefix("v2-").unwrap_or(stem);
+        let mut parts = managed.split('-');
+        let Some(digest) = parts.next() else { continue };
+        if digest.is_empty()
+            || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || parts.clone().next().is_none()
+            || !parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        if !keep.contains(name) && file.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -163,5 +184,14 @@ mod tests {
             first, second,
             "an mtime bump must produce a fresh cache entry"
         );
+    }
+
+    #[test]
+    fn tall_sources_fit_inside_the_thumbnail_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("capture.png");
+        write_png(&source, 100, 1_000, [0, 255, 0]);
+        let thumbnail = generate(&source, &dir.path().join("thumbnails")).unwrap();
+        assert_eq!(dimensions(&thumbnail), (44, 440));
     }
 }

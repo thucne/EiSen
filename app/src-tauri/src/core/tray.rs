@@ -51,6 +51,7 @@ pub fn setup(app: &AppHandle, lang: Lang) -> Result<(), String> {
                 }
             }
             "history" => show_history(app),
+            "recover" => { let _ = crate::pins::recover_pins(app); }
             "check_updates" => {
                 show_main_window(app);
                 if let Some(window) = app.get_webview_window("main") {
@@ -101,6 +102,9 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> Result<Menu<R>, Str
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let recover = MenuItem::with_id(app, "recover",
+        if lang == Lang::Vi { "Tương tác lại với ảnh ghim" } else { "Restore pinned windows" },
+        true, None::<&str>).map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(app, "quit", labels.quit, true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let menu = Menu::with_items(
@@ -111,6 +115,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, lang: Lang) -> Result<Menu<R>, Str
             &capture,
             &settings,
             &history,
+            &recover,
             &PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?,
             &quit,
         ],
@@ -158,7 +163,8 @@ fn show_history(app: &AppHandle) {
         .recent_paths();
     show_main_window(app);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.emit("show-history", ());
+        let _ = window.emit_to("main","show-history", ());
+        let _ = window.emit_to("main","library-changed", ());
         let _ = window.emit("history", &paths);
     }
 }

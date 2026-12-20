@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { tick } from "svelte";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -20,206 +20,239 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
 
 import HubPage from "./+page.svelte";
-import { history } from "$lib/history";
 import { en } from "$lib/i18n/en";
+import type { LibraryItem, LibrarySnapshot } from "$lib/library/api";
+import { libraryLabels } from "$lib/library/labels";
+
+const labels = libraryLabels.en;
+const CFG = { lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" };
 
 function configOk(cmd: string): boolean {
   return cmd === "cmd_get_config";
 }
 
+function item(filename: string): LibraryItem {
+  return {
+    path: `/capture/${filename}`,
+    filename,
+    version: "123-8",
+    createdAt: Date.UTC(2026, 11, 12),
+    sourceApp: "com.apple.Safari",
+    pinned: false,
+    favorite: false,
+    collections: [],
+    managedCopy: false,
+    canTrash: true,
+  };
+}
+
+function snapshot(items: LibraryItem[]): LibrarySnapshot {
+  return {
+    items,
+    apps: ["com.apple.Safari"],
+    collections: ["Work"],
+    settings: {
+      ocrEnabled: false,
+      rememberCopies: false,
+      privateMode: false,
+      excludedApps: [],
+      maxAgeDays: null,
+      maxItems: 500,
+      maxSizeMib: null,
+    },
+  };
+}
+
+function mockHub(overrides: (command: string, args: unknown) => unknown = () => undefined) {
+  h.invoke.mockImplementation(async (command: string, args: unknown) => {
+    const overridden = overrides(command, args);
+    if (overridden !== undefined) return overridden;
+    if (configOk(command)) return CFG;
+    if (command === "cmd_library_list") return snapshot([]);
+    return undefined;
+  });
+}
+
 beforeEach(() => {
   h.invoke.mockReset();
   h.listeners.clear();
-  h.invoke.mockImplementation((cmd: string) =>
-    configOk(cmd)
-      ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-      : Promise.resolve(undefined),
-  );
-  history.set([]);
+  vi.stubGlobal("IntersectionObserver", undefined);
+  mockHub();
 });
 
-async function cardImageSrc(): Promise<string | null> {
-  await waitFor(() => {
-    expect(document.querySelectorAll(".history-card").length).toBeGreaterThan(0);
-  });
-  return document.querySelector(".history-card img")?.getAttribute("src") ?? null;
-}
+afterEach(() => vi.unstubAllGlobals());
 
-describe("hub history smoke", () => {
-  it("renders one card per history entry and reports the count", async () => {
-    render(HubPage);
-    await tick();
-    history.set(["/tmp/a.png", "/tmp/b.png"]);
-    await waitFor(() => {
-      expect(document.querySelectorAll(".history-card").length).toBe(2);
+describe("capture library", () => {
+  it("gets the initial snapshot after subscribing and renders cache thumbnails", async () => {
+    mockHub((command) => {
+      if (command === "cmd_library_list") {
+        expect(h.listeners.has("library-changed")).toBe(true);
+        return snapshot([item("one.png"), item("two.png")]);
+      }
+      if (command === "cmd_library_thumbnail") return "/cache/thumb.png";
     });
+    render(HubPage);
+    expect(await screen.findByText("one.png", { selector: ".filename" })).toBeInTheDocument();
+    expect(screen.getByText("two.png", { selector: ".filename" })).toBeInTheDocument();
     expect(screen.getByText(en.hub.itemCount.replace("{n}", "2"))).toBeInTheDocument();
-  });
-
-  it("loads persisted history after registering for live updates", async () => {
-    const saved = ["/tmp/one.png", "/tmp/two.png"];
-    h.invoke.mockImplementation((cmd: string) => {
-      if (cmd === "cmd_get_history") {
-        expect(h.listeners.has("history")).toBe(true);
-        return Promise.resolve(saved);
-      }
-      return configOk(cmd)
-        ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-        : Promise.resolve(undefined);
-    });
-
-    render(HubPage);
     await waitFor(() => {
-      expect(document.querySelectorAll(".history-card").length).toBe(2);
+      const src = document.querySelector(".history-card img")?.getAttribute("src");
+      expect(src).toBe("asset://localhost/%2Fcache%2Fthumb.png");
     });
-    expect(historyRows()).toEqual(["one.png", "two.png"]);
   });
 
-  it("does not let a late initial snapshot overwrite a newer history event", async () => {
-    let resolveInitial!: (paths: string[]) => void;
-    h.invoke.mockImplementation((cmd: string) => {
-      if (cmd === "cmd_get_history") {
-        return new Promise<string[]>((resolve) => {
-          resolveInitial = resolve;
-        });
+  it("starts thumbnail work only after visibility and caps simultaneous requests", async () => {
+    const show: Array<() => void> = [];
+    class Observer {
+      constructor(private notify: IntersectionObserverCallback) {}
+      observe(element: Element) {
+        show.push(() => this.notify([{ isIntersecting: true, target: element } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
       }
-      return configOk(cmd)
-        ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-        : Promise.resolve(undefined);
+      disconnect() {}
+    }
+    vi.stubGlobal("IntersectionObserver", Observer);
+    const complete: Array<(file: string) => void> = [];
+    mockHub((command) => {
+      if (command === "cmd_library_list") return snapshot(["a.png", "b.png", "c.png", "d.png"].map(item));
+      if (command === "cmd_library_thumbnail") return new Promise<string>((resolve) => complete.push(resolve));
     });
-
     render(HubPage);
-    await waitFor(() => expect(resolveInitial).toBeTypeOf("function"));
-    const latest = ["/tmp/newer.png"];
-    h.listeners.get("history")?.({ payload: latest });
-    resolveInitial(["/tmp/older.png"]);
-
-    await waitFor(() => expect(historyRows()).toEqual(["newer.png"]));
+    await screen.findByText("d.png", { selector: ".filename" });
+    expect(show).toHaveLength(4);
+    expect(complete).toHaveLength(0);
+    show.forEach((notify) => notify());
+    expect(complete).toHaveLength(3);
+    complete[0]("/cache/a.png");
+    await waitFor(() => expect(complete).toHaveLength(4));
+    complete.slice(1).forEach((resolve) => resolve("/cache/thumb.png"));
+    await tick();
   });
-});
 
-function historyRows(): string[] {
-  return Array.from(document.querySelectorAll(".history-card"), (card) =>
-    card.querySelector(".filename")?.textContent?.trim() ?? "",
-  );
-}
-
-describe("hub thumbnails", () => {
-  function emitHistory(payload: string[]) {
-    h.listeners.get("history")?.({ payload });
-  }
-
-  it("renders card images from the cached thumbnail when available", async () => {
-    h.invoke.mockImplementation((cmd: string, args?: { path?: string }) =>
-      configOk(cmd)
-        ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-        : cmd === "cmd_get_thumbnail"
-          ? Promise.resolve(`/thumbs/${args?.path}.thumb.png`)
-          : Promise.resolve(undefined),
-    );
+  it("keeps the latest search result when an earlier request completes late", async () => {
+    let resolveOlder!: (response: LibrarySnapshot) => void;
+    mockHub((command, args) => {
+      if (command !== "cmd_library_list") return;
+      const text = (args as { query: { text: string } }).query.text;
+      if (text === "older") return new Promise<LibrarySnapshot>((resolve) => { resolveOlder = resolve; });
+      return snapshot(text ? [item("latest.png")] : []);
+    });
     render(HubPage);
+    await screen.findByText(en.settings.emptyHistory);
+    const search = screen.getByRole("searchbox", { name: labels.search });
+    await fireEvent.input(search, { target: { value: "older" } });
+    await waitFor(() => expect(resolveOlder).toBeTypeOf("function"));
+    await fireEvent.input(search, { target: { value: "latest" } });
+    await screen.findByText("latest.png", { selector: ".filename" });
+    resolveOlder(snapshot([item("stale.png")]));
     await tick();
-    emitHistory(["/tmp/a.png"]);
-    expect(await cardImageSrc()).toBe(
-      `asset://localhost/${encodeURIComponent("/thumbs//tmp/a.png.thumb.png")}`,
-    );
+    expect(screen.queryByText("stale.png")).not.toBeInTheDocument();
   });
 
-  it("renders a styled placeholder when the thumbnail fetch fails", async () => {
-    h.invoke.mockImplementation((cmd: string) =>
-      configOk(cmd)
-        ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-        : cmd === "cmd_get_thumbnail"
-          ? Promise.reject(new Error("path not allowed"))
-          : Promise.resolve(undefined),
-    );
+  it("keeps failed thumbnail cards on their placeholder", async () => {
+    mockHub((command) => {
+      if (command === "cmd_library_list") return snapshot([item("one.png")]);
+      if (command === "cmd_library_thumbnail") throw new Error("unavailable");
+    });
     render(HubPage);
-    await tick();
-    emitHistory(["/tmp/a.png"]);
-    // Let the rejection settle: the card must show the styled placeholder —
-    // never an asset URL pointing at the original save_dir path (outside the
-    // webview asset scope, so it could never load).
-    await tick();
-    await tick();
-    const card = document.querySelector(".history-card");
-    expect(card?.querySelector(".thumb-placeholder")).toBeInTheDocument();
-    expect(card?.querySelector("img")).toBeNull();
-    expect(document.body.innerHTML).not.toContain(
-      `asset://localhost/${encodeURIComponent("/tmp/a.png")}`,
-    );
+    await screen.findByText("one.png", { selector: ".filename" });
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_library_thumbnail", {
+      path: "/capture/one.png", version: "123-8",
+    }));
+    expect(document.querySelector(".history-card img")).toBeNull();
   });
-});
 
-describe("hub card actions", () => {
-  function emitHistory(payload: string[]) {
-    h.listeners.get("history")?.({ payload });
-  }
-
-  async function renderTwoCards() {
+  it("dispatches pinning and gallery removal through the library metadata API", async () => {
+    const capture = item("one.png");
+    let items = [capture];
+    mockHub((command, args) => {
+      if (command === "cmd_library_list") return snapshot(items);
+      if (command === "cmd_library_update_item") {
+        const { action } = args as { action: { kind: string } };
+        if (action.kind === "pin") items = [{ ...capture, pinned: true }];
+        if (action.kind === "remove") items = [];
+      }
+    });
     render(HubPage);
-    await tick();
-    emitHistory(["/tmp/a.png", "/tmp/b.png"]);
-    await waitFor(() =>
-      expect(document.querySelectorAll(".history-card").length).toBe(2),
-    );
-  }
-
-  it("trash removes via cmd_remove_history with arg name path", async () => {
-    await renderTwoCards();
-    fireEvent.click(screen.getAllByRole("button", { name: en.hub.removeFromGallery })[0]);
-    await waitFor(() =>
-      expect(h.invoke).toHaveBeenCalledWith("cmd_remove_history", {
-        path: "/tmp/a.png",
-      }),
-    );
+    await fireEvent.click(await screen.findByRole("button", { name: labels.pin }));
+    expect(await screen.findByRole("button", { name: labels.unpin })).toHaveAttribute("aria-pressed", "true");
+    await fireEvent.click(screen.getByText(labels.options));
+    await fireEvent.click(screen.getByRole("button", { name: labels.remove }));
+    await screen.findByText(en.settings.emptyHistory);
+    expect(h.invoke).toHaveBeenCalledWith("cmd_library_update_item", {
+      path: capture.path, action: { kind: "remove" },
+    });
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_library_trash", expect.anything());
   });
 
-  it("trash is optimistic and rolls back when the backend rejects", async () => {
-    let rejectRemove!: (e: unknown) => void;
-    h.invoke.mockImplementation((cmd: string) =>
-      cmd === "cmd_remove_history"
-        ? new Promise((_resolve, reject) => {
-            rejectRemove = reject;
-          })
-        : configOk(cmd)
-          ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-          : Promise.resolve(undefined),
-    );
-    await renderTwoCards();
-    fireEvent.click(screen.getAllByRole("button", { name: en.hub.removeFromGallery })[0]);
-    await tick(); // flush the optimistic store update
-    // Optimistic: the card vanishes while the IPC is still pending.
-    expect(document.querySelectorAll(".history-card").length).toBe(1);
-    // Rollback after rejection: both cards return and an error surfaces.
-    rejectRemove(new Error("boom"));
-    await waitFor(() =>
-      expect(document.querySelectorAll(".history-card").length).toBe(2),
-    );
-    expect(await screen.findByText(/Could not remove capture/)).toBeInTheDocument();
+  it("preserves the gallery when a removal fails", async () => {
+    mockHub((command) => {
+      if (command === "cmd_library_list") return snapshot([item("first.png"), item("second.png")]);
+      if (command === "cmd_library_update_item") throw new Error("write failed");
+    });
+    render(HubPage);
+    await screen.findByText("first.png", { selector: ".filename" });
+    const first = screen.getByText("first.png", { selector: ".filename" }).closest("article")!;
+    await fireEvent.click(within(first).getByText(labels.options));
+    await fireEvent.click(within(first).getByRole("button", { name: labels.remove }));
+    await screen.findByText("Error: write failed");
+    expect(Array.from(document.querySelectorAll(".filename"), (card) => card.textContent)).toEqual([
+      "first.png", "second.png",
+    ]);
   });
 
-  it("does not roll back over a newer history event after removal fails", async () => {
-    let rejectRemove!: (e: unknown) => void;
-    h.invoke.mockImplementation((cmd: string) =>
-      cmd === "cmd_remove_history"
-        ? new Promise((_resolve, reject) => {
-            rejectRemove = reject;
-          })
-        : configOk(cmd)
-          ? Promise.resolve({ lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" })
-          : Promise.resolve(undefined),
-    );
-    await renderTwoCards();
-    fireEvent.click(screen.getAllByRole("button", { name: en.hub.removeFromGallery })[0]);
-    await tick();
+  it("requires confirmation before requesting system Trash", async () => {
+    const capture = item("one.png");
+    mockHub((command) => {
+      if (command === "cmd_library_list") return snapshot([capture]);
+    });
+    render(HubPage);
+    await screen.findByText("one.png", { selector: ".filename" });
+    await fireEvent.click(screen.getByText(labels.options));
+    await fireEvent.click(screen.getByRole("button", { name: labels.trash }));
+    expect(screen.getByRole("dialog", { name: labels.trashTitle })).toBeInTheDocument();
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_library_trash", expect.anything());
+    const dialog = screen.getByRole("dialog", { name: labels.trashTitle });
+    await fireEvent.click(dialog.querySelector<HTMLButtonElement>(".danger")!);
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_library_trash", {
+      path: capture.path, version: capture.version,
+    }));
+  });
 
-    emitHistory(["/tmp/b.png", "/tmp/c.png"]);
-    rejectRemove(new Error("boom"));
+  it("opens the keyboard palette and copies its selected capture with Enter", async () => {
+    mockHub((command) => {
+      if (command === "cmd_library_list") return snapshot([item("one.png")]);
+    });
+    render(HubPage);
+    await screen.findByText("one.png", { selector: ".filename" });
+    await fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = screen.getByRole("dialog", { name: labels.openSearch });
+    const input = dialog.querySelector("input")!;
+    await fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_copy_path", { path: "/capture/one.png" }));
+  });
 
-    await waitFor(() =>
-      expect(document.querySelectorAll(".history-card").length).toBe(2),
-    );
-    expect(historyRows()).toEqual(["b.png", "c.png"]);
+  it("does not copy a stale palette selection while its newer search is pending", async () => {
+    mockHub((command, args) => {
+      if (command !== "cmd_library_list") return;
+      return (args as { query: { text: string } }).query.text
+        ? new Promise<LibrarySnapshot>(() => {})
+        : snapshot([item("one.png")]);
+    });
+    render(HubPage);
+    await screen.findByText("one.png", { selector: ".filename" });
+    await fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const dialog = screen.getByRole("dialog", { name: labels.openSearch });
+    const input = dialog.querySelector("input")!;
+    await fireEvent.input(input, { target: { value: "new query" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_copy_path", expect.anything());
+  });
+
+  it("dispatches the chosen delay from the capture timer", async () => {
+    render(HubPage);
+    await fireEvent.click(screen.getByRole("button", { name: labels.captureTimer }));
+    await fireEvent.click(screen.getByRole("button", { name: labels.seconds.replace("{n}", "5") }));
+    expect(h.invoke).toHaveBeenCalledWith("cmd_capture_after", { seconds: 5 });
   });
 });
 
@@ -276,9 +309,10 @@ describe("permission banner", () => {
   });
 
   it("displays version badge in hub header", async () => {
+    mockHub((command) => command === "cmd_get_app_version" ? "2.0.0" : undefined);
     render(HubPage);
     await waitFor(() => {
-      expect(screen.getByText("v0.2.6")).toBeInTheDocument();
+      expect(screen.getByText("v2.0.0")).toBeInTheDocument();
     });
   });
 });

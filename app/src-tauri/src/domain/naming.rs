@@ -1,41 +1,34 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Formats a timestamp as `"YYYYMMDD_HHMMSS"` (all components zero-padded).
 pub fn build_timestamp(y: u32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> String {
     format!("{:04}{:02}{:02}_{:02}{:02}{:02}", y, mo, d, h, mi, s)
 }
 
-/// Default capture filename `EiSen_YYYYMMDD_HHMMSS.png` from the real clock.
-pub fn default_filename() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_else(|_| std::time::Duration::from_secs(0))
-        .as_secs();
-    let (y, mo, d) = civil_from_days((secs / 86_400) as i64);
-    let rem = secs % 86_400;
-    let (h, mi, s) = (rem / 3_600, rem % 3_600 / 60, rem % 60);
-    format!(
-        "EiSen_{}.png",
-        build_timestamp(y as u32, mo, d, h as u32, mi as u32, s as u32)
-    )
+/// Format in the local timezone. No user input can introduce a directory,
+/// Windows device name, drive prefix or alternate extension.
+pub fn filename(template: &str) -> String {
+    let now = chrono::Local::now();
+    let date = now.format("%Y%m%d").to_string();
+    let time = now.format("%H%M%S").to_string();
+    render_filename(template, &date, &time)
 }
 
-/// Days since 1970-01-01 -> (year, month, day).
-///
-/// Standard civil-calendar algorithm (Howard Hinnant's `civil_from_days`),
-/// epoch-relative, no external dependencies.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
+pub fn default_filename() -> String {
+    filename("")
+}
+
+fn render_filename(template: &str, date: &str, time: &str) -> String {
+    let expanded = template.trim().replace("{date}", date).replace("{time}", time);
+    let stem: String = expanded.chars().filter(|c| c.is_alphanumeric() || " _-".contains(*c)).take(60).collect();
+    let stem = stem.trim();
+    let upper = stem.to_ascii_uppercase();
+    if stem.is_empty() || matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.chars().count() == 4 {
+        format!("EiSen_{date}_{time}.png")
+    } else {
+        format!("{stem}.png")
+    }
 }
 
 /// Returns `dir/desired` if it does not exist; otherwise inserts `_1`, `_2`, ...
@@ -102,9 +95,10 @@ mod tests {
     }
 
     #[test]
-    fn civil_from_days_known_values() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_667), (2026, 8, 2));
+    fn templates_are_single_portable_components() {
+        assert_eq!(render_filename("Bug-{date} {time}", "123", "456"), "Bug-123 456.png");
+        assert_eq!(render_filename("../CON", "123", "456"), "EiSen_123_456.png");
+        assert_eq!(render_filename("C:/foo\\bar", "123", "456"), "Cfoobar.png");
     }
 
     #[test]

@@ -163,6 +163,8 @@ describe("overlay IPC contract", () => {
     );
     expect(labels).toEqual([
       `${en.actions.cancel} (Esc)`,
+      "Arrow (A)", "Rectangle (R)", "Redact (K)", "Text (T)", "Highlight (H)",
+      en.actions.undo, en.actions.redo, "Pin to screen (P)", "Scrolling capture", "Help (?)",
       `${en.actions.extractText} (O)`,
       `${en.actions.saveFile} (S)`,
       en.overlay.openEditor,
@@ -696,5 +698,21 @@ describe("multi-monitor overlay synchronization", () => {
     await tick();
     expect(container.querySelector(".full-screen-img")).toBeNull();
     expect(container.querySelector(".crop-frame")).toBeNull();
+  });
+});
+
+describe("quick annotation controls", () => {
+  it("selects tools and exposes undo and redo after a selection", async () => {
+    h.invoke.mockResolvedValue(undefined);
+    render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("region-ready")).toBe(true));
+    emit("capture-ready", { path: "/tmp/eisen-full.png", scale: 1 });
+    emit("region-ready", { left: 30, top: 40, width: 120, height: 90 });
+    await tick();
+    await fireEvent.keyDown(window, { key: "a" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Arrow (A)" }).classList.contains("chosen")).toBe(true));
+    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.keyDown(window, { key: "?" });
+    expect(screen.getByText("Capture shortcuts")).toBeTruthy();
   });
 });

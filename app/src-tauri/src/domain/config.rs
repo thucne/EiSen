@@ -93,6 +93,7 @@ fn default_auto_check_updates() -> bool {
 pub struct AppConfig {
     pub lang: Lang,
     pub save_dir: PathBuf,
+    pub filename_template: String,
     pub launch_at_login: bool,
     pub hotkey: HotkeyPreset,
     pub play_sounds: bool,
@@ -112,12 +113,13 @@ impl Default for AppConfig {
             AppConfig {
                 lang: Lang::default(),
                 save_dir,
+                filename_template: String::new(),
                 launch_at_login: false,
                 hotkey: HotkeyPreset::default(),
                 play_sounds: true,
                 show_thumbnail: true,
                 pen_smoothing: PenSmoothing::default(),
-                thumbnail_duration: 1.5,
+                thumbnail_duration: 3.0,
                 auto_check_updates: true,
             },
             &|k| std::env::var(k).ok(),
@@ -317,6 +319,7 @@ mod tests {
         let p = dir.path().join("cfg.json");
         let want = AppConfig {
             lang: Lang::Vi,
+            filename_template: String::new(),
             save_dir: dir.path().join("shots"),
             launch_at_login: true,
             hotkey: HotkeyPreset::PrtScMac, // roundtrip test uses PrtScMac
@@ -499,6 +502,7 @@ mod tests {
 
         let base = AppConfig {
             lang: Lang::En,
+            filename_template: String::new(),
             save_dir: select_default_save_dir([Some(desktop)], std::env::temp_dir()),
             launch_at_login: false,
             hotkey: HotkeyPreset::default(),
@@ -520,6 +524,7 @@ mod tests {
     fn env_overrides_reject_invalid_values() {
         let base = AppConfig {
             lang: Lang::En,
+            filename_template: String::new(),
             save_dir: PathBuf::from("/keep"),
             launch_at_login: false,
             hotkey: HotkeyPreset::PrtScMac,
@@ -545,6 +550,7 @@ mod tests {
     fn env_override_blank_save_dir_is_ignored() {
         let base = AppConfig {
             lang: Lang::En,
+            filename_template: String::new(),
             save_dir: PathBuf::from("/keep"),
             launch_at_login: false,
             hotkey: HotkeyPreset::DoubleOption,
@@ -587,6 +593,7 @@ mod tests {
     fn env_overrides_without_env_vars_leave_config_untouched() {
         let base = AppConfig {
             lang: Lang::Vi,
+            filename_template: String::new(),
             save_dir: PathBuf::from("/unchanged"),
             launch_at_login: true,
             hotkey: HotkeyPreset::DoubleShift,

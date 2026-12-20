@@ -11,25 +11,159 @@ use std::time::SystemTime;
 /// string so the Editor can reopen the image directly.
 pub type CaptureId = String;
 
-const HISTORY_FILE_VERSION: u8 = 1;
+const HISTORY_FILE_VERSION: u8 = 2;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Clone)]
-struct HistoryEntry {
-    path: CaptureId,
+pub(crate) struct HistoryEntry {
+    pub path: CaptureId,
     root: PathBuf,
+    pub library: LibraryMetadata,
+}
+
+impl HistoryEntry {
+    pub(crate) fn verified_path(&self) -> Option<PathBuf> {
+        match check_stored_capture(
+            Path::new(&self.path),
+            &self.root,
+            self.library.registered_save,
+        ) {
+            CaptureCheck::Valid(entry) => Some(PathBuf::from(entry.path)),
+            CaptureCheck::Unavailable(_) | CaptureCheck::Missing | CaptureCheck::Invalid => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct LibraryMetadata {
+    pub created_at: u64,
+    pub source_app: Option<String>,
+    pub favorite: bool,
+    pub pinned: bool,
+    pub collections: Vec<String>,
+    pub managed_copy: bool,
+    pub(crate) registered_save: bool,
+    pub saved_version: Option<FileVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct FileVersion {
+    pub size: u64,
+    modified_nanos: u128,
+    #[serde(default)]
+    created_nanos: Option<u128>,
+    #[cfg(unix)]
+    #[serde(default)]
+    inode: u64,
+    #[cfg(unix)]
+    #[serde(default)]
+    device: u64,
+}
+
+impl FileVersion {
+    pub fn read(path: &Path) -> Option<Self> {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        if !metadata.file_type().is_file() {
+            return None;
+        }
+        let modified_nanos = metadata
+            .modified()
+            .ok()?
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        let created_nanos = metadata
+            .created()
+            .ok()
+            .and_then(|created| created.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|created| created.as_nanos());
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            size: metadata.len(),
+            modified_nanos,
+            created_nanos,
+            #[cfg(unix)]
+            inode: metadata.ino(),
+            #[cfg(unix)]
+            device: metadata.dev(),
+        })
+    }
+
+    pub fn key(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hash);
+        format!("{}-{}", self.modified_nanos, hash.finish())
+    }
+
+    fn modified_millis(&self) -> u64 {
+        (self.modified_nanos / 1_000_000)
+            .try_into()
+            .unwrap_or(u64::MAX)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct LibrarySettings {
+    pub ocr_enabled: bool,
+    pub remember_copies: bool,
+    pub private_mode: bool,
+    pub excluded_apps: Vec<String>,
+    pub max_age_days: Option<u32>,
+    pub max_items: usize,
+    pub max_size_mib: Option<u32>,
+}
+
+impl Default for LibrarySettings {
+    fn default() -> Self {
+        Self {
+            ocr_enabled: false,
+            remember_copies: false,
+            private_mode: false,
+            excluded_apps: Vec::new(),
+            max_age_days: None,
+            max_items: 500,
+            max_size_mib: None,
+        }
+    }
+}
+
+impl LibrarySettings {
+    pub fn accepts(&self, source_app: Option<&str>) -> bool {
+        !self.private_mode && !self.excludes(source_app)
+    }
+
+    pub fn excludes(&self, source_app: Option<&str>) -> bool {
+        source_app.is_some_and(|app| {
+            let app = app.trim().to_lowercase();
+            self.excluded_apps
+                .iter()
+                .any(|excluded| excluded.to_lowercase() == app)
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct PersistedHistory {
     version: u8,
     entries: Vec<PersistedEntry>,
+    #[serde(default)]
+    settings: LibrarySettings,
+    #[serde(default)]
+    collections: Vec<String>,
+    #[serde(default)]
+    clipboard_generation: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct PersistedEntry {
     path: String,
     root: String,
+    #[serde(default)]
+    library: LibraryMetadata,
 }
 
 enum CaptureCheck {
@@ -46,6 +180,12 @@ pub struct CaptureHistory {
     store: VecDeque<HistoryEntry>,
     cap: usize,
     persistence_path: Option<PathBuf>,
+    pub(crate) library_settings: LibrarySettings,
+    pub(crate) collections: Vec<String>,
+    pub(crate) index_running: bool,
+    pub(crate) index_epoch: u64,
+    pub(crate) loaded_library_snapshot: bool,
+    pub(crate) clipboard_generation: Option<String>,
 }
 
 impl CaptureHistory {
@@ -54,6 +194,12 @@ impl CaptureHistory {
             store: VecDeque::new(),
             cap,
             persistence_path: None,
+            library_settings: LibrarySettings::default(),
+            collections: Vec::new(),
+            index_running: false,
+            index_epoch: 0,
+            loaded_library_snapshot: false,
+            clipboard_generation: None,
         }
     }
 
@@ -72,11 +218,7 @@ impl CaptureHistory {
         save_dir: &Path,
         cap: usize,
     ) -> Result<Self, String> {
-        let mut history = Self {
-            store: VecDeque::new(),
-            cap,
-            persistence_path: Some(history_path.to_path_buf()),
-        };
+        let mut history = Self::with_persistence_path(cap, history_path.to_path_buf());
 
         match fs::symlink_metadata(history_path) {
             Ok(metadata) if metadata.file_type().is_file() => {
@@ -92,22 +234,35 @@ impl CaptureHistory {
                         return Ok(history);
                     }
                 };
-                if snapshot.version != HISTORY_FILE_VERSION {
+                if !matches!(snapshot.version, 1 | HISTORY_FILE_VERSION) {
                     // An older app must not overwrite history written by a
                     // newer version it does not understand.
                     history.persistence_path = None;
                     return Ok(history);
                 }
+                history.loaded_library_snapshot = snapshot.version == HISTORY_FILE_VERSION;
+                history.library_settings = snapshot.settings;
+                history.collections = snapshot.collections;
+                history.clipboard_generation = snapshot.clipboard_generation;
                 if cap > 0 {
                     let mut seen = HashSet::new();
                     for entry in snapshot.entries {
-                        let entry =
-                            match check_capture(Path::new(&entry.path), Path::new(&entry.root)) {
-                                CaptureCheck::Valid(entry) | CaptureCheck::Unavailable(entry) => {
-                                    entry
+                        let mut metadata = entry.library;
+                        let mut entry = match check_stored_capture(
+                            Path::new(&entry.path),
+                            Path::new(&entry.root),
+                            metadata.registered_save,
+                        ) {
+                            CaptureCheck::Valid(entry) => {
+                                if metadata.created_at == 0 && !metadata.managed_copy {
+                                    metadata = entry.library.clone();
                                 }
-                                CaptureCheck::Missing | CaptureCheck::Invalid => continue,
-                            };
+                                entry
+                            }
+                            CaptureCheck::Unavailable(entry) => entry,
+                            CaptureCheck::Missing | CaptureCheck::Invalid => continue,
+                        };
+                        entry.library = metadata;
                         if seen.insert(entry.path.clone()) {
                             history.store.push_back(entry);
                             if history.store.len() == cap {
@@ -152,7 +307,11 @@ impl CaptureHistory {
     pub fn push(&mut self, id: CaptureId) {
         let path = PathBuf::from(&id);
         let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let entry = normalize_capture(&path, &root).unwrap_or(HistoryEntry { path: id, root });
+        let entry = normalize_capture(&path, &root).unwrap_or(HistoryEntry {
+            path: id,
+            root,
+            library: LibraryMetadata::default(),
+        });
         self.store.retain(|stored| stored.path != entry.path);
         self.store.push_front(entry);
         while self.store.len() > self.cap {
@@ -173,10 +332,7 @@ impl CaptureHistory {
             .store
             .iter()
             .find(|entry| Path::new(&entry.path) == requested)?;
-        match check_capture(Path::new(&entry.path), &entry.root) {
-            CaptureCheck::Valid(validated) => Some(PathBuf::from(validated.path)),
-            CaptureCheck::Unavailable(_) | CaptureCheck::Missing | CaptureCheck::Invalid => None,
-        }
+        entry.verified_path()
     }
 
     /// Return gallery paths after pruning removed or invalid files. The
@@ -184,18 +340,27 @@ impl CaptureHistory {
     /// reappear on the next launch.
     pub fn recent_paths(&mut self) -> Vec<CaptureId> {
         let mut pruned = false;
-        self.store.retain_mut(
-            |entry| match check_capture(Path::new(&entry.path), &entry.root) {
+        self.store.retain_mut(|entry| {
+            match check_stored_capture(
+                Path::new(&entry.path),
+                &entry.root,
+                entry.library.registered_save,
+            ) {
                 CaptureCheck::Valid(normalized) | CaptureCheck::Unavailable(normalized) => {
-                    *entry = normalized;
+                    entry.path = normalized.path;
+                    entry.root = normalized.root;
+                    if entry.library.created_at == 0 && normalized.library.created_at != 0 {
+                        entry.library = normalized.library;
+                        pruned = true;
+                    }
                     true
                 }
                 CaptureCheck::Missing | CaptureCheck::Invalid => {
                     pruned = true;
                     false
                 }
-            },
-        );
+            }
+        });
         if pruned {
             if let Err(error) = self.persist() {
                 eprintln!("[eisen] failed to persist pruned history: {error}");
@@ -243,25 +408,117 @@ impl CaptureHistory {
         let entries = self
             .store
             .iter()
-            .filter_map(
-                |entry| match check_capture(Path::new(&entry.path), &entry.root) {
+            .filter_map(|entry| {
+                match check_stored_capture(
+                    Path::new(&entry.path),
+                    &entry.root,
+                    entry.library.registered_save,
+                ) {
                     CaptureCheck::Valid(normalized) | CaptureCheck::Unavailable(normalized) => {
                         Some(PersistedEntry {
                             path: normalized.path,
                             root: normalized.root.to_string_lossy().into_owned(),
+                            library: entry.library.clone(),
                         })
                     }
                     CaptureCheck::Missing | CaptureCheck::Invalid => None,
-                },
-            )
+                }
+            })
             .collect();
         let snapshot = PersistedHistory {
             version: HISTORY_FILE_VERSION,
             entries,
+            settings: self.library_settings.clone(),
+            collections: self.collections.clone(),
+            clipboard_generation: self.clipboard_generation.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&snapshot)
             .map_err(|e| format!("failed to encode history: {e}"))?;
         write_atomic(path, &bytes)
+    }
+
+    pub(crate) fn has_persistence(&self) -> bool {
+        self.persistence_path.is_some()
+    }
+
+    pub(crate) fn library_entries(&self) -> impl Iterator<Item = &HistoryEntry> {
+        self.store.iter()
+    }
+
+    pub(crate) fn library_entry_mut(&mut self, path: &str) -> Option<&mut HistoryEntry> {
+        self.store.iter_mut().find(|entry| entry.path == path)
+    }
+
+    pub(crate) fn register_saved(
+        &mut self,
+        path: &Path,
+        source_app: Option<&str>,
+        managed_copy: bool,
+        created_at: u64,
+    ) -> Result<(), String> {
+        let mut entry = path
+            .parent()
+            .and_then(|root| match check_capture(path, root, true) {
+                CaptureCheck::Valid(entry) => Some(entry),
+                _ => None,
+            })
+            .ok_or_else(|| "the saved capture could not be verified".to_string())?;
+        entry.library.created_at = created_at;
+        entry.library.source_app = source_app
+            .map(str::trim)
+            .filter(|app| !app.is_empty())
+            .map(|app| app.chars().take(240).collect());
+        entry.library.managed_copy = managed_copy;
+        entry.library.registered_save = true;
+        self.store.retain(|stored| stored.path != entry.path);
+        self.store.push_front(entry);
+        Ok(())
+    }
+
+    /// Retention protects pinned items, then assigns the available budget
+    /// newest-first. User-owned PNGs are never moved by retention.
+    pub(crate) fn apply_retention(&mut self, now: u64) {
+        const DAY_MS: u64 = 86_400_000;
+        let settings = &self.library_settings;
+        let max_items = settings.max_items.min(self.cap);
+        let oldest = settings
+            .max_age_days
+            .map(|days| now.saturating_sub(u64::from(days) * DAY_MS));
+        let max_size = settings.max_size_mib.map(|mib| u64::from(mib) * 1_048_576);
+        let size = |entry: &HistoryEntry| {
+            FileVersion::read(Path::new(&entry.path))
+                .or_else(|| entry.library.saved_version.clone())
+                .map_or(0, |version| version.size)
+        };
+        let mut count = self
+            .store
+            .iter()
+            .filter(|entry| entry.library.pinned)
+            .count();
+        let mut total = self
+            .store
+            .iter()
+            .filter(|entry| entry.library.pinned)
+            .fold(0u64, |total, item| total.saturating_add(size(item)));
+        self.store.retain(|entry| {
+            if entry.library.pinned {
+                return true;
+            }
+            if count >= max_items
+                || oldest.is_some_and(|date| {
+                    entry.library.created_at != 0 && entry.library.created_at < date
+                })
+            {
+                return false;
+            }
+            let next_total = total.saturating_add(size(entry));
+            if max_size.is_some_and(|limit| next_total > limit) {
+                return false;
+            }
+            count += 1;
+            total = next_total;
+            true
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -319,14 +576,31 @@ fn migrate_save_directory(save_dir: &Path, cap: usize) -> Result<VecDeque<Histor
 /// a symlinked parent cannot escape the recorded directory. I/O failures are
 /// kept distinct from a confirmed missing file or a structurally invalid
 /// capture so temporary access problems do not erase recoverable history.
-fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
+fn check_stored_capture(path: &Path, root: &Path, registered_save: bool) -> CaptureCheck {
+    match check_capture(path, root, registered_save) {
+        CaptureCheck::Valid(entry) if Path::new(&entry.path) != path => CaptureCheck::Invalid,
+        result => result,
+    }
+}
+
+fn check_capture(path: &Path, root: &Path, registered_save: bool) -> CaptureCheck {
+    let acceptable_name = |name: &std::ffi::OsStr| {
+        if registered_save {
+            Path::new(name)
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+        } else {
+            is_capture_filename(name)
+        }
+    };
     if !path.is_absolute()
         || !root.is_absolute()
         || path
             .components()
             .chain(root.components())
             .any(|component| component == std::path::Component::ParentDir)
-        || !path.file_name().is_some_and(is_capture_filename)
+        || !path.file_name().is_some_and(acceptable_name)
     {
         return CaptureCheck::Invalid;
     }
@@ -336,6 +610,7 @@ fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
             CaptureCheck::Unavailable(HistoryEntry {
                 path: path.to_string_lossy().into_owned(),
                 root: root.to_path_buf(),
+                library: LibraryMetadata::default(),
             })
         } else {
             CaptureCheck::Invalid
@@ -357,6 +632,7 @@ fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
             CaptureCheck::Unavailable(HistoryEntry {
                 path: path.to_string_lossy().into_owned(),
                 root: canonical_root.clone(),
+                library: LibraryMetadata::default(),
             })
         } else {
             CaptureCheck::Invalid
@@ -381,7 +657,7 @@ fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
         Err(_) => return unavailable_entry(),
     };
     if canonical_path.parent() != Some(canonical_root.as_path())
-        || !canonical_path.file_name().is_some_and(is_capture_filename)
+        || !canonical_path.file_name().is_some_and(acceptable_name)
     {
         return CaptureCheck::Invalid;
     }
@@ -394,6 +670,7 @@ fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
             return CaptureCheck::Unavailable(HistoryEntry {
                 path: canonical_path.to_string_lossy().into_owned(),
                 root: canonical_root.clone(),
+                library: LibraryMetadata::default(),
             });
         }
     };
@@ -406,6 +683,7 @@ fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
             return CaptureCheck::Unavailable(HistoryEntry {
                 path: canonical_path.to_string_lossy().into_owned(),
                 root: canonical_root.clone(),
+                library: LibraryMetadata::default(),
             });
         }
     }
@@ -413,20 +691,28 @@ fn check_capture(path: &Path, root: &Path) -> CaptureCheck {
         return CaptureCheck::Invalid;
     }
 
+    let saved_version = FileVersion::read(&canonical_path);
     CaptureCheck::Valid(HistoryEntry {
         path: canonical_path.to_string_lossy().into_owned(),
         root: canonical_root,
+        library: LibraryMetadata {
+            created_at: saved_version
+                .as_ref()
+                .map_or(0, FileVersion::modified_millis),
+            saved_version,
+            ..LibraryMetadata::default()
+        },
     })
 }
 
 fn normalize_capture(path: &Path, root: &Path) -> Option<HistoryEntry> {
-    match check_capture(path, root) {
+    match check_capture(path, root, false) {
         CaptureCheck::Valid(entry) => Some(entry),
         CaptureCheck::Unavailable(_) | CaptureCheck::Missing | CaptureCheck::Invalid => None,
     }
 }
 
-fn is_capture_filename(name: &std::ffi::OsStr) -> bool {
+pub(crate) fn is_capture_filename(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
@@ -459,7 +745,7 @@ fn is_capture_filename(name: &std::ffi::OsStr) -> bool {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("history path has no parent: {}", path.display()))?;
@@ -676,7 +962,11 @@ mod tests {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned(),
+                library: LibraryMetadata::default(),
             }],
+            settings: LibrarySettings::default(),
+            collections: Vec::new(),
+            clipboard_generation: None,
         })
         .unwrap();
         fs::write(&history_path, &original).unwrap();
@@ -824,7 +1114,7 @@ mod tests {
         fs::create_dir_all(&save_dir).unwrap();
         let old = write_png(&save_dir, "EiSen_20261105_100000.png");
         let history_path = dir.path().join("history.json");
-        let future = br#"{"version":2,"entries":[]}"#;
+        let future = br#"{"version":99,"entries":[]}"#;
         fs::write(&history_path, future).unwrap();
 
         assert!(load(&history_path, &save_dir, 50).is_empty());
@@ -843,5 +1133,115 @@ mod tests {
         assert!(!is_capture_filename(std::ffi::OsStr::new(
             "EiSen_20261105_100000_x.png"
         )));
+    }
+
+    #[test]
+    fn upgrade_reads_v1_without_enrolling_custom_files_from_the_directory() {
+        let dir = tempdir().unwrap();
+        let history_path = dir.path().join("history.json");
+        let legacy = write_png(dir.path(), "EiSen_20261212_120000.png");
+        let custom = write_png(dir.path(), "custom capture.png");
+        fs::write(
+            &history_path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "entries": [{ "path": legacy, "root": legacy.parent().unwrap() }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut history = load(&history_path, dir.path(), 10);
+        assert_eq!(history.len(), 1);
+        assert!(
+            !history
+                .library_entries()
+                .next()
+                .unwrap()
+                .library
+                .registered_save
+        );
+        assert!(history.validated_capture_path(&custom).is_none());
+        history
+            .register_saved(&custom, Some("Safari"), false, 1234)
+            .unwrap();
+        let entry = history.library_entry_mut(custom.to_str().unwrap()).unwrap();
+        entry.library.favorite = true;
+        entry.library.pinned = true;
+        history
+            .library_settings
+            .excluded_apps
+            .push("com.example.Private".into());
+        history.persist().unwrap();
+
+        let restarted = load(&history_path, dir.path(), 10);
+        let entry = restarted.library_entries().next().unwrap();
+        assert_eq!(restarted.validated_capture_path(&custom), Some(custom));
+        assert!(entry.library.registered_save && entry.library.favorite && entry.library.pinned);
+        assert_eq!(entry.library.source_app.as_deref(), Some("Safari"));
+        assert_eq!(
+            restarted.library_settings.excluded_apps,
+            ["com.example.Private"]
+        );
+    }
+
+    #[test]
+    fn retention_checks_age_count_and_size_and_preserves_user_files() {
+        let dir = tempdir().unwrap();
+        let mut history = CaptureHistory::new(10);
+        let now = 86_400_000 * 100;
+        let mut captures = Vec::new();
+        for (offset, size, age) in [
+            (0, 1, 9),
+            (1, 1, 9),
+            (2, 1, 3),
+            (3, 700_000, 0),
+            (4, 700_000, 0),
+            (5, 1, 0),
+        ] {
+            let name = format!("EiSen_20261212_12000{offset}.png");
+            let path = write_png(dir.path(), &name);
+            let file = OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(PNG_SIGNATURE.len() as u64 + size).unwrap();
+            let age_ms = age * 86_400_000;
+            history
+                .register_saved(&path, None, false, now - age_ms)
+                .unwrap();
+            captures.push(path);
+        }
+        history
+            .library_entry_mut(captures[0].to_str().unwrap())
+            .unwrap()
+            .library
+            .pinned = true;
+        history.library_settings.max_age_days = Some(5);
+        history.library_settings.max_items = 4;
+        history.library_settings.max_size_mib = Some(1);
+        history.apply_retention(now);
+
+        assert_eq!(
+            paths(&history),
+            [5, 4, 2, 0].map(|i| captures[i].to_string_lossy().into_owned())
+        );
+        history.library_settings.max_items = 2;
+        history.apply_retention(now);
+        assert_eq!(
+            paths(&history),
+            [5, 0].map(|i| captures[i].to_string_lossy().into_owned())
+        );
+        assert!(captures.iter().all(|path| path.is_file()));
+    }
+
+    #[test]
+    fn history_excludes_apps_case_insensitively_and_privacy_pauses_all_recording() {
+        let mut settings = LibrarySettings::default();
+        assert!(!settings.ocr_enabled && !settings.remember_copies);
+        settings.excluded_apps = vec!["Com.Example.Private".into()];
+        assert!(!settings.accepts(Some(" com.example.private ")));
+        assert!(settings.accepts(Some("Com.Example.Public")));
+        assert!(settings.accepts(None));
+        settings.private_mode = true;
+        assert!(!settings.accepts(Some("Com.Example.Public")));
+        assert!(!settings.accepts(None));
     }
 }
