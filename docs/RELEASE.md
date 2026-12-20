@@ -7,16 +7,15 @@ compatibility artifact, verifies checksums, and publishes them through one
 final job. The local macOS script remains available for a Mac-only build or
 for validating a notarized bundle before publishing.
 
-The current target release is **v2.0.0** (`2026-12-20`). Publish the signed and
-notarized macOS DMG (plus the signed in-app updater manifest `latest.json`) and
-the unsigned Windows NSIS fallback from tag `v2.0.0` with the `Release` workflow,
-explicitly setting `allow_unsigned_windows=true`. Keep the SmartScreen warning
-and SHA-256 sidecar. Build the `2.0.0.0` Store MSIX separately with the
-`Store MSIX` workflow and submit it to Partner Center (**Microsoft Store stays
-live at v1.2.1 until v2.0.0 completes Store certification**). After the
-`v2.0.0` artifacts are built, record the final DMG and NSIS `.exe` byte sizes in
-`landing/src/data/release-metadata.json` (previous `1.2.1` byte counts are
-retained as placeholders until measured) and verify `landing/public/_redirects`.
+[EiSen v2.0.0](https://github.com/thucne/EiSen/releases/tag/v2.0.0) was released on 2026-12-20 from `f59de6e`.
+The [Release workflow](https://github.com/thucne/EiSen/actions/runs/50588247723)
+published the notarized Apple Silicon DMG (7,933,838 bytes), the approved
+unsigned x64 NSIS installer (5,250,380 bytes) and signed updater artifacts.
+Keep the SmartScreen warning and SHA-256 sidecars for direct Windows downloads.
+The [Store MSIX workflow](https://github.com/thucne/EiSen/actions/runs/50588245629)
+built `2.0.0.0` from the same tag. Microsoft certified and published Submission 14.
+Record installer sizes and published versions in `landing/src/data/release-metadata.json`
+and verify `landing/public/_redirects` against the downloaded files.
 The Windows GUI verification matrix remains a separate evidence gate.
 
 Signing credentials never enter this repository. Local macOS builds read
@@ -157,9 +156,9 @@ links in the Store listing, and describe the local-only capture/OCR/QR and
 optional local library indexing behavior. The GitHub NSIS download is documented
 as a secondary unsigned fallback, not as the Store package. The Store link is
 the primary Windows CTA on the README and landing site; retain the
-direct-download warning for users who need the fallback. Until Microsoft
-completes certification, the Store listing continues to offer v1.2.1. Store
-certification and publication are separate from the GitHub Release workflow.
+direct-download warning for users who need the fallback. Update the Store version in landing metadata only after Partner Center
+shows the new submission under Store presence. Store certification and
+publication are separate from the GitHub Release workflow.
 
 ## 4. Prepare a release commit
 
