@@ -80,8 +80,12 @@ test('landing release links and copy distinguish direct downloads from the Store
   assert.match(changelog, /platform: 'macOS, Windows \(Microsoft Store v1\.0\.1 and direct download\)'/);
   assert.doesNotMatch(changelog, /Microsoft Store currently offers v1\.0\.0|Microsoft Store hiện vẫn cung cấp v1\.0\.0/);
   assert.match(changelog, /date: '2026-11-06'/);
-  assert.match(english, /Since v1\.0\.1, EiSen keeps up to 50 saved captures in History across relaunches on macOS and Windows, including the Microsoft Store version/);
-  assert.match(vietnamese, /Từ v1\.0\.1, EiSen giữ tối đa 50 ảnh đã lưu trong Lịch sử sau khi khởi động lại trên macOS và Windows, bao gồm cả bản Microsoft Store/);
+  assert.match(english, /local Capture Library \(default 500 items, up to 5,000/);
+  assert.match(vietnamese, /Thư viện ảnh chụp cục bộ \(mặc định 500 mục, tối đa 5\.000/);
+  for (const locale of [english, vietnamese]) {
+    assert.match(locale, /windowsStoreVersion === windowsDirectVersion/);
+    assert.doesNotMatch(locale, /v1\.2\.1|up to 50 saved captures|tối đa 50 ảnh đã lưu/);
+  }
   assert.match(changelog, /imports up to 50 newest EiSen_\*\.png files from the configured save folder/);
   assert.match(changelog, /Removing an item from History hides it from the gallery but leaves its PNG on disk/);
   assert.doesNotMatch(english, /History lives in memory|History is empty after a relaunch/);

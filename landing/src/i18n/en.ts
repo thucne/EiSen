@@ -39,7 +39,9 @@ export const en = {
     windowsFallback: "Need a direct download? Use the unsigned .exe fallback",
     switchToWin: "On Windows? Get EiSen from the Microsoft Store",
     switchToMac: `On a Mac? Download EiSen ${macVersion}`,
-    windowsNote: `Microsoft Store remains live at v${windowsStoreVersion} until v${windowsDirectVersion} finishes Store review; v${windowsDirectVersion} is available now via the unsigned .exe fallback. The floating thumbnail and capture previous region are Mac only.`,
+    windowsNote: windowsStoreVersion === windowsDirectVersion
+      ? `Microsoft Store v${windowsStoreVersion} • Direct unsigned .exe v${windowsDirectVersion}. The floating thumbnail and capture previous region are Mac only.`
+      : `Microsoft Store remains live at v${windowsStoreVersion} until v${windowsDirectVersion} finishes Store review; v${windowsDirectVersion} is available now via the unsigned .exe fallback. The floating thumbnail and capture previous region are Mac only.`,
     windowsWarning: "The Microsoft Store version is the recommended Windows install and receives Store-managed updates. The direct .exe fallback is unsigned, so SmartScreen may show Unknown publisher or Windows protected your PC, and managed devices may block it. Verify the SHA-256 sidecar on GitHub Releases before running.",
     githubCta: "View source",
     requirements: `Version ${macVersion} • macOS 11 or later • Apple Silicon`,
@@ -153,7 +155,7 @@ export const en = {
     items: [
       {
         q: "Does EiSen support both macOS and Windows?",
-        a: `Yes. EiSen supports macOS 11 or later and 64-bit Windows 10 and 11. The current macOS release is v${macVersion}, the direct unsigned Windows NSIS release is v${windowsDirectVersion}, and the Microsoft Store stays live at v${windowsStoreVersion} until Store review completes. The floating thumbnail, capture previous region (Ctrl+Shift+2), full-screen shortcut (Ctrl+Shift+3), and Window Picker shadow option are Mac only.`,
+        a: `Yes. EiSen supports macOS 11 or later and 64-bit Windows 10 and 11. The current macOS release is v${macVersion}, the direct unsigned Windows NSIS release is v${windowsDirectVersion}, and the Microsoft Store offers v${windowsStoreVersion}. The floating thumbnail, capture previous region (Ctrl+Shift+2), full-screen shortcut (Ctrl+Shift+3), and Window Picker shadow option are Mac only.`,
       },
       {
         q: "Why is EiSen Mac first?",
@@ -177,7 +179,7 @@ export const en = {
       },
       {
         q: "Where do my captures, pins, and settings go?",
-        a: "Working images live in a temporary eisen folder ($TMPDIR/eisen or %TEMP%\\eisen) and are swept on finish and startup; pinned windows stay in-session only. When you save, PNGs go into your configured save folder (using your {date}/{time} template if set). Since v1.0.1, EiSen keeps up to 50 saved captures in History across relaunches on macOS and Windows, including the Microsoft Store version; in v2.0.0 this expands into a local Capture Library (default 500 items, up to 5,000; pinned items exempt from retention limits), with optional managed clipboard copies (off by default), Pause history, and Excluded apps (checks the foreground app and overlapping excluded windows at capture start, with limited coverage for imports and unknown windows). Removing an item or hitting retention limits leaves saved PNGs on disk; only Move to Trash sends them to the system Trash.",
+        a: "Working images live in a temporary eisen folder ($TMPDIR/eisen or %TEMP%\\eisen) and are swept on finish and startup; pinned windows stay in-session only. When you save, PNGs go into your configured save folder (using your {date}/{time} template if set). EiSen 2.0 stores your history in a local Capture Library (default 500 items, up to 5,000; pinned items exempt from retention limits), with optional managed clipboard copies (off by default), Pause history, and Excluded apps (checks the foreground app and overlapping excluded windows at capture start, with limited coverage for imports and unknown windows). Removing an item or hitting retention limits leaves saved PNGs on disk; only Move to Trash sends them to the system Trash.",
       },
       {
         q: "How do Always-on-top Pins and Manual Scrolling work?",
@@ -185,7 +187,7 @@ export const en = {
       },
       {
         q: "How do I update to newer versions of EiSen?",
-        a: "Windows installations from the Microsoft Store receive Store-managed updates automatically (and stay at v1.2.1 until v2.0.0 finishes Store review). Direct macOS DMG and Windows NSIS builds include a signed in-app updater (latest.json, verified with Minisign) with an optional daily check you can toggle in Settings plus manual Check for updates… in the tray or Settings.",
+        a: "Windows installations from the Microsoft Store receive Store-managed updates automatically. Direct macOS DMG and Windows NSIS builds include a signed in-app updater (latest.json, verified with Minisign) with an optional daily check you can toggle in Settings plus manual Check for updates… in the tray or Settings.",
       },
     ],
   },
@@ -209,7 +211,7 @@ export const en = {
     buttonWin: "Get from Microsoft Store",
     buttonWinDirect: "Use unsigned direct .exe fallback",
     detailsMac: `Version ${macVersion} • macOS 11 or later • Apple Silicon`,
-    detailsWin: `Microsoft Store: version ${windowsStoreVersion} • Direct installer: version ${windowsDirectVersion} • Windows 10/11 (64-bit) — Store stays at v${windowsStoreVersion} until v${windowsDirectVersion} review completes`,
+    detailsWin: `Microsoft Store: version ${windowsStoreVersion} • Direct installer: version ${windowsDirectVersion} • Windows 10/11 (64-bit)`,
     windowsSummary: "On Windows? EiSen is in the Microsoft Store",
     windowsWarningTitle: "Windows direct-download note",
     windowsWarning: "The Microsoft Store version is the recommended Windows install and receives Store-managed updates. The direct NSIS .exe fallback is unsigned, so SmartScreen may show Unknown publisher or Windows protected your PC, and managed devices may block it. Verify the SHA-256 sidecar on GitHub Releases before running.",
@@ -230,7 +232,7 @@ export const en = {
     subtitle: "EiSen gives you PrintScreen capture with an automatic Ctrl + Shift + 5 fallback, quick overlay marks, pins, manual scrolling, interactive Windows.Media.Ocr & QR, and a local Capture Library.",
     downloadCta: "Get from Microsoft Store",
     directDownloadCta: "Download direct .exe (fallback)",
-    downloadSub: `Microsoft Store: v${windowsStoreVersion} (until v${windowsDirectVersion} Store review completes) • Direct unsigned NSIS fallback: v${windowsDirectVersion} • Windows 10 / 11 (64-bit)`,
+    downloadSub: `Microsoft Store: v${windowsStoreVersion} • Direct unsigned NSIS fallback: v${windowsDirectVersion} • Windows 10 / 11 (64-bit)`,
     installWarningTitle: "Windows direct-download note",
     installWarning: "The Microsoft Store version is the recommended Windows install and receives Store-managed updates. The direct NSIS .exe fallback is unsigned, so Windows SmartScreen may show Unknown publisher or Windows protected your PC, and managed devices may block it. Verify the SHA-256 sidecar on GitHub Releases before running.",
     whyTitle: "Why use EiSen on Windows",

@@ -21,14 +21,14 @@ export const changelog: ChangelogEntry[] = [
       'Added optional on-device background OCR indexing (off by default; accent-insensitive local SQLite FTS5 index deleted when turned off) and interactive OCR+ with clickable text and local QR code bounding boxes, Text/Code/TSV Table formatting, and regex-assisted sensitive-line pre-selection for one-click Redact.',
       'Added quick overlay annotations (A Arrow, R Rectangle, K Redact, T Text, H Highlight) with Undo/Redo, Window Picker (W) with Transparency/Trim title bar (plus Shadow on macOS), and a 3/5/10-second capture timer plus customizable {date}/{time} filename templates.',
       'Added always-on-top Pins (from overlay P or macOS preview) with proportional resize, opacity, pass-clicks, and tray "Restore pinned windows", plus explicit manual frame-by-frame Scrolling capture (up to 32,768 px / 48 MP; no auto-scroll).',
-      'Added Editor Appearance background framing (Gradient, Solid, or Image with padding, rounded corners, shadow, aspect ratio, named presets, Keep editor open) and wheel/pinch zoom (10%–500%), plus direct macOS DMG and unsigned Windows NSIS v2.0.0 builds while Microsoft Store remains at v1.2.1 until Store certification completes.',
+      'Added Editor Appearance background framing (Gradient, Solid, or Image with padding, rounded corners, shadow, aspect ratio, named presets, Keep editor open) and wheel/pinch zoom (10%–500%), plus direct macOS DMG and unsigned Windows NSIS v2.0.0 builds.',
     ],
     vi: [
       'Nâng cấp Lịch sử thành Thư viện ảnh chụp cục bộ (mặc định 500 mục, tối đa 5.000; mục đã ghim được miễn giới hạn lưu giữ) với tìm kiếm nhanh Cmd/Ctrl+K, Bộ sưu tập, Yêu thích, lọc theo ngày và ứng dụng nguồn, nhập ảnh (nút chọn, dán, kéo thả), Tạm dừng ghi lịch sử, Ứng dụng loại trừ, Gỡ khỏi thư viện hoặc Chuyển vào Thùng rác, và tùy chọn lưu bản sao bảng tạm (tắt mặc định, không lập chỉ mục OCR).',
       'Thêm tùy chọn lập chỉ mục OCR cục bộ cho ảnh đã lưu (tắt mặc định; chỉ mục SQLite FTS5 bỏ dấu tiếng Việt được xóa ngay khi tắt) và bảng OCR+ tương tác hiển thị khung chữ và mã QR tại chỗ, xuất dạng Văn bản / Code / Bảng TSV, cùng gợi ý chọn sẵn các dòng có khả năng nhạy cảm để Che đặc chỉ với một bấm.',
       'Bổ sung chú thích nhanh ngay trên overlay (A Mũi tên, R Hình chữ nhật, K Che, T Chữ, H Tô sáng) có Hoàn tác/Làm lại, Chọn cửa sổ (W) với Nền trong suốt/Cắt thanh tiêu đề (và Bóng trên macOS), hẹn giờ chụp 3/5/10 giây và mẫu tên tệp {date}/{time}.',
       'Thêm Ảnh ghim luôn nổi trên màn hình (từ overlay phím P hoặc ảnh xem trước macOS) hỗ trợ kéo, đổi kích thước, độ mờ, cho nhấp xuyên và khôi phục từ khay hệ thống, cùng Chụp cuộn thủ công từng khung (+ Thêm khung, tối đa 32.768 px / 48 MP, không tự cuộn).',
-      'Thêm Giao diện ảnh (Appearance) trong trình sửa với nền Chuyển màu/Màu đơn/Hình ảnh, khoảng đệm, bo góc, bóng, tỷ lệ khung, mẫu lưu sẵn, giữ trình sửa mở sau khi xuất và thu phóng 10%–500%; phát hành DMG macOS và NSIS Windows chưa ký số v2.0.0 trong khi Microsoft Store giữ ở v1.2.1 tới khi hoàn tất kiểm duyệt Store.',
+      'Thêm Giao diện ảnh (Appearance) trong trình sửa với nền Chuyển màu/Màu đơn/Hình ảnh, khoảng đệm, bo góc, bóng, tỷ lệ khung, mẫu lưu sẵn, giữ trình sửa mở sau khi xuất và thu phóng 10%–500%; phát hành DMG macOS và NSIS Windows chưa ký số v2.0.0.',
     ],
   },
   {

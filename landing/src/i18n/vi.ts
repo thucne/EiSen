@@ -39,7 +39,9 @@ export const vi = {
     windowsFallback: "Cần tải trực tiếp? Dùng bản .exe dự phòng chưa ký số",
     switchToWin: "Dùng Windows? Tải EiSen từ Microsoft Store",
     switchToMac: `Dùng Mac? Tải EiSen ${macVersion}`,
-    windowsNote: `Microsoft Store hiện giữ bản v${windowsStoreVersion} trong khi v${windowsDirectVersion} đã có qua bản .exe trực tiếp dự phòng cho tới khi hoàn tất kiểm duyệt Store. Ảnh xem trước nổi và chụp lại vùng trước chỉ có trên Mac.`,
+    windowsNote: windowsStoreVersion === windowsDirectVersion
+      ? `Microsoft Store v${windowsStoreVersion} • Bản .exe trực tiếp chưa ký số v${windowsDirectVersion}. Ảnh xem trước nổi và chụp lại vùng trước chỉ có trên Mac.`
+      : `Microsoft Store hiện giữ bản v${windowsStoreVersion} trong khi v${windowsDirectVersion} đã có qua bản .exe trực tiếp dự phòng cho tới khi hoàn tất kiểm duyệt Store. Ảnh xem trước nổi và chụp lại vùng trước chỉ có trên Mac.`,
     windowsWarning: "Bản Microsoft Store là lựa chọn cài đặt chính cho Windows và được Store tự quản lý cập nhật. Bản .exe trực tiếp chỉ là fallback chưa ký số; SmartScreen có thể báo Unknown publisher hoặc Windows protected your PC, và máy công ty có thể chặn. Hãy kiểm tra sidecar SHA-256 trên GitHub Releases trước khi chạy.",
     githubCta: "Xem mã nguồn",
     requirements: `Phiên bản ${macVersion} • macOS 11 trở lên • Apple Silicon`,
@@ -153,7 +155,7 @@ export const vi = {
     items: [
       {
         q: "EiSen hỗ trợ những hệ điều hành nào?",
-        a: `Có. EiSen hỗ trợ macOS 11 trở lên và Windows 10, 11 (64-bit). Bản macOS hiện là v${macVersion}, bản Windows tải trực tiếp chưa ký số hiện là v${windowsDirectVersion}, còn Microsoft Store hiện giữ bản v${windowsStoreVersion} tới khi hoàn tất kiểm duyệt Store. Ảnh xem trước nổi, chụp lại vùng trước (Ctrl+Shift+2), chụp toàn màn hình (Ctrl+Shift+3) và tùy chọn Bóng cửa sổ chỉ có trên Mac.`,
+        a: `Có. EiSen hỗ trợ macOS 11 trở lên và Windows 10, 11 (64-bit). Bản macOS hiện là v${macVersion}, bản Windows tải trực tiếp chưa ký số hiện là v${windowsDirectVersion}, còn Microsoft Store cung cấp bản v${windowsStoreVersion}. Ảnh xem trước nổi, chụp lại vùng trước (Ctrl+Shift+2), chụp toàn màn hình (Ctrl+Shift+3) và tùy chọn Bóng cửa sổ chỉ có trên Mac.`,
       },
       {
         q: "Vì sao EiSen ưu tiên Mac?",
@@ -177,7 +179,7 @@ export const vi = {
       },
       {
         q: "Ảnh chụp, ảnh ghim và cài đặt của tôi được lưu ở đâu?",
-        a: "Ảnh đang xử lý nằm trong thư mục tạm eisen ($TMPDIR/eisen hoặc %TEMP%\\eisen) và được dọn khi xong hoặc khi khởi động; ảnh ghim chỉ tồn tại trong phiên. Khi lưu, PNG vào thư mục lưu bạn chọn (hỗ trợ mẫu tên {date}/{time}). Từ v1.0.1, EiSen giữ tối đa 50 ảnh đã lưu trong Lịch sử sau khi khởi động lại trên macOS và Windows, bao gồm cả bản Microsoft Store; từ v2.0.0, Lịch sử mở rộng thành Thư viện ảnh chụp cục bộ (mặc định 500 mục, tối đa 5.000; mục đã ghim được miễn giới hạn lưu giữ), kèm tùy chọn lưu bản sao bảng tạm (tắt mặc định), Tạm dừng lịch sử và Loại trừ ứng dụng (kiểm tra ứng dụng đang dùng và các cửa sổ giao với vùng chụp lúc bắt đầu, có thể bỏ sót ảnh nhập và cửa sổ không xác định). Gỡ mục hoặc đạt giới hạn chỉ xóa khỏi thư viện chứ không xóa PNG đã lưu; chỉ Thùng rác mới chuyển tệp vào Thùng rác hệ thống.",
+        a: "Ảnh đang xử lý nằm trong thư mục tạm eisen ($TMPDIR/eisen hoặc %TEMP%\\eisen) và được dọn khi xong hoặc khi khởi động; ảnh ghim chỉ tồn tại trong phiên. Khi lưu, PNG vào thư mục lưu bạn chọn (hỗ trợ mẫu tên {date}/{time}). EiSen 2.0 lưu lịch sử trong Thư viện ảnh chụp cục bộ (mặc định 500 mục, tối đa 5.000; mục đã ghim được miễn giới hạn lưu giữ), kèm tùy chọn lưu bản sao bảng tạm (tắt mặc định), Tạm dừng lịch sử và Loại trừ ứng dụng (kiểm tra ứng dụng đang dùng và các cửa sổ giao với vùng chụp lúc bắt đầu, có thể bỏ sót ảnh nhập và cửa sổ không xác định). Gỡ mục hoặc đạt giới hạn chỉ xóa khỏi thư viện chứ không xóa PNG đã lưu; chỉ Thùng rác mới chuyển tệp vào Thùng rác hệ thống.",
       },
       {
         q: "Ảnh ghim luôn nổi (Pins) và Chụp cuộn thủ công hoạt động ra sao?",
@@ -185,7 +187,7 @@ export const vi = {
       },
       {
         q: "Làm thế nào để cập nhật khi EiSen có phiên bản mới?",
-        a: "Các bản cài Windows từ Microsoft Store được Store tự quản lý cập nhật (hiện giữ bản v1.2.1 cho tới khi v2.0.0 hoàn tất kiểm duyệt trên Store). Bản tải trực tiếp macOS DMG và Windows NSIS tích hợp trình cập nhật có chữ ký (latest.json, xác minh bằng Minisign) với tùy chọn kiểm tra hằng ngày trong Cài đặt và nút Kiểm tra cập nhật… trên khay hệ thống hoặc Cài đặt.",
+        a: "Các bản cài Windows từ Microsoft Store được Store tự quản lý cập nhật. Bản tải trực tiếp macOS DMG và Windows NSIS tích hợp trình cập nhật có chữ ký (latest.json, xác minh bằng Minisign) với tùy chọn kiểm tra hằng ngày trong Cài đặt và nút Kiểm tra cập nhật… trên khay hệ thống hoặc Cài đặt.",
       },
     ],
   },
@@ -209,7 +211,7 @@ export const vi = {
     buttonWin: "Tải từ Microsoft Store",
     buttonWinDirect: "Dùng bản .exe trực tiếp chưa ký số",
     detailsMac: `Phiên bản ${macVersion} • macOS 11 trở lên • Apple Silicon`,
-    detailsWin: `Microsoft Store: phiên bản ${windowsStoreVersion} • Bộ cài trực tiếp: phiên bản ${windowsDirectVersion} • Windows 10/11 (64-bit) — Store giữ v${windowsStoreVersion} tới khi v${windowsDirectVersion} hoàn tất kiểm duyệt`,
+    detailsWin: `Microsoft Store: phiên bản ${windowsStoreVersion} • Bộ cài trực tiếp: phiên bản ${windowsDirectVersion} • Windows 10/11 (64-bit)`,
     windowsSummary: "Dùng Windows? EiSen có trên Microsoft Store",
     windowsWarningTitle: "Lưu ý bản tải trực tiếp cho Windows",
     windowsWarning: "Bản Microsoft Store là lựa chọn cài đặt chính cho Windows và được Store tự quản lý cập nhật. Bản NSIS .exe trực tiếp chỉ là fallback chưa ký số; SmartScreen có thể hiển thị Unknown publisher hoặc Windows protected your PC, máy công ty có thể chặn. Hãy kiểm tra sidecar SHA-256 trên GitHub Releases trước khi chạy.",
@@ -230,7 +232,7 @@ export const vi = {
     subtitle: "EiSen cho bạn chụp bằng phím PrtScn với Ctrl + Shift + 5 dự phòng tự động, chú thích nhanh trên overlay, ghim nổi, chụp cuộn thủ công, OCR/QR bằng Windows.Media.Ocr trên máy và Thư viện ảnh cục bộ.",
     downloadCta: "Tải từ Microsoft Store",
     directDownloadCta: "Tải bản .exe trực tiếp (fallback)",
-    downloadSub: `Microsoft Store: v${windowsStoreVersion} (tới khi hoàn tất kiểm duyệt v${windowsDirectVersion}) • NSIS .exe trực tiếp chưa ký số: v${windowsDirectVersion} • Windows 10 / 11 (64-bit)`,
+    downloadSub: `Microsoft Store: v${windowsStoreVersion} • NSIS .exe trực tiếp chưa ký số: v${windowsDirectVersion} • Windows 10 / 11 (64-bit)`,
     installWarningTitle: "Lưu ý bản tải trực tiếp cho Windows",
     installWarning: "Bản Microsoft Store là lựa chọn cài đặt chính cho Windows và được Store tự quản lý cập nhật. Bản NSIS .exe trực tiếp chỉ là fallback chưa ký số; Windows SmartScreen có thể hiển thị Unknown publisher hoặc Windows protected your PC, máy công ty có thể chặn. Hãy kiểm tra sidecar SHA-256 trên GitHub Releases trước khi chạy.",
     whyTitle: "Vì sao nên dùng EiSen trên Windows",
