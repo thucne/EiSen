@@ -13,7 +13,7 @@ published the notarized Apple Silicon DMG (7,936,878 bytes), the approved
 unsigned x64 NSIS installer (5,258,790 bytes) and signed updater artifacts.
 Keep the SmartScreen warning and SHA-256 sidecars for direct Windows downloads.
 The [Store MSIX workflow](https://github.com/thucne/EiSen/actions/runs/50608716908)
-built `2.0.1.0` from the same tag (awaiting Microsoft Partner Center sign-in/submission; Store remains on `2.0.0`).
+built `2.0.1.0` from the same tag. Microsoft certified and published Submission 15 (`1152921505702774252`).
 Record installer sizes and published versions in `landing/src/data/release-metadata.json`
 and verify `landing/public/_redirects` against the downloaded files.
 The Windows GUI verification matrix remains a separate evidence gate.
