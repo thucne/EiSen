@@ -3,7 +3,11 @@
   import { invoke, convertFileSrc } from "@tauri-apps/api/core";
   import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { Copy, Download, Edit3, ScanText, X } from "@lucide/svelte";
+  import { isWindowsUserAgent } from "$lib/hotkeyOptions";
+  import {
+    ArrowDownUp, ArrowUpRight, CircleHelp, Copy, Download, Edit3, Highlighter,
+    PencilRuler, Pin, Redo2, ScanText, Square, Type, Undo2, X,
+  } from "@lucide/svelte";
   import Toast from "$lib/components/Toast.svelte";
   import { i18n, initLang, lang } from "$lib/i18n";
   import { showFeedback, type CaptureSession, type SaveResult } from "$lib/api";
@@ -164,6 +168,9 @@
   let lastPointer = $state<Point>({ x: 0, y: 0 });
   let shiftDown = $state(false);
   let spaceDown = $state(false);
+  const quickIcons = { arrow: ArrowUpRight, rect: Square, text: Type, highlight: Highlighter };
+  const modKey = typeof navigator !== "undefined" && isWindowsUserAgent(navigator.userAgent) ? "Ctrl+" : "⌘";
+  let expanded = $state(false);
   let tool = $state<QuickTool | null>(null);
   let marks = $state<QuickMark[]>([]);
   let redoMarks = $state<QuickMark[]>([]);
@@ -192,7 +199,7 @@
 
   function focusText(node: HTMLInputElement) { node.focus(); }
   function resetMarks() {
-    tool = null; marks = []; redoMarks = []; draft = null; drawingMark = false;
+    expanded = false; tool = null; marks = []; redoMarks = []; draft = null; drawingMark = false;
     textAt = null; textValue = ""; marksApplied = false; help = false; pickingWindow = false;
   }
   function syncMarks() {
@@ -215,9 +222,21 @@
   }
   function chooseTool(next: QuickTool) {
     if (committed) return;
+    expanded = true;
     tool = tool === next ? null : next;
     textAt = null; draft = null; syncMarks();
   }
+  function setQuickTools(open: boolean) {
+    expanded = open;
+    if (!expanded) {
+      tool = null;
+      drawingMark = false;
+      draft = null;
+      help = false;
+      syncMarks();
+    }
+  }
+
   function finishText() {
     if (textAt && textValue.trim()) addMark({ tool: "text", start: textAt, end: textAt, text: textValue.trim() });
     textAt = null; textValue = "";
@@ -276,6 +295,7 @@
   let t = $derived($i18n);
   let labels = $derived(overlayLabels($lang));
   function toolLabel(tool: QuickTool) { return t.tools[tool === "rect" ? "rectangle" : tool]; }
+  const expandTip = $derived(expanded ? t.actions.collapseToolbar : t.actions.expandToolbar);
   let toast = $state<{ message: string; kind: "ok" | "err" } | null>(null);
   let captureReadyAt = 0;
   let loggedFirstPointer = false;
@@ -302,12 +322,16 @@
   });
 
   let toolbarEl = $state<HTMLElement | null>(null);
-  let toolbarWidth = $state(320);
+  let toolbarWidth = $state(360);
+  let toolbarHeight = $state(42);
 
   $effect(() => {
     const el = toolbarEl;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => { toolbarWidth = el.offsetWidth; });
+    const observer = new ResizeObserver(() => {
+      toolbarWidth = el.offsetWidth;
+      toolbarHeight = el.offsetHeight;
+    });
     observer.observe(el);
     return () => observer.disconnect();
   });
@@ -320,7 +344,7 @@
 
   const toolbarPos = $derived.by(() => {
     if (!activeVirtualRect) return { x: 0, y: 0, inside: false };
-    return computeAnchorToolbarPosition(activeVirtualRect, currentDisplay, toolbarWidth);
+    return computeAnchorToolbarPosition(activeVirtualRect, currentDisplay, toolbarWidth, toolbarHeight);
   });
 
   function cancelPendingSyncRaf() {
@@ -613,18 +637,39 @@
     emitSyncNow();
   }
 
+  function inTextField(target: EventTarget | null) {
+    return target instanceof HTMLElement && !!target.closest("input, textarea, [contenteditable=true]");
+  }
+
+  // WKWebView can route Edit → Copy through a clipboard event instead of keydown.
+  function outputSelection(e: Event, action: "copy" | "save") {
+    const rect = activeVirtualRect;
+    if (!rect || pickingWindow || inTextField(e.target) ||
+        (!selectionConfirmed && (rect.width < MIN_SELECTION_PX || rect.height < MIN_SELECTION_PX))) return;
+    e.preventDefault();
+    if (!pending && !drawingMark && !(e instanceof KeyboardEvent && e.repeat)) void commit(rect, action);
+  }
+
   function onKeyDown(e: KeyboardEvent) {
-    if (pending) return;
-    if ((e.target as HTMLElement)?.closest?.(".quick-text")) {
+    if (e.isComposing) return;
+    if (inTextField(e.target)) {
+      if (!(e.target as HTMLElement).closest(".quick-text")) return;
       if (e.key === "Enter") { e.preventDefault(); finishText(); }
       else if (e.key === "Escape") { e.preventDefault(); textAt = null; }
       return;
     }
+    const key = e.key.toLowerCase();
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey && !e.shiftKey && (key === "c" || key === "s")) {
+      outputSelection(e, key === "c" ? "copy" : "save");
+      return;
+    }
+    if (pending) return;
     if (pickingWindow) { if (e.key === "Escape" || e.key.toLowerCase() === "w") { e.preventDefault(); pickingWindow = false; } return; }
     if (e.key === "Escape" && help) { help = false; return; }
-    if (e.key === "Escape" && tool) { tool = null; draft = null; syncMarks(); return; }
+    if (e.key === "Escape" && (expanded || tool)) { e.preventDefault(); setQuickTools(false); return; }
     if (e.key === "?") { e.preventDefault(); help = !help; return; }
-    if (e.key.toLowerCase() === "w" && !selectionConfirmed && interaction === "idle") { e.preventDefault(); pickingWindow = true; return; }
+    if (!mod && !e.altKey && key === "w" && !selectionConfirmed && interaction === "idle") { e.preventDefault(); pickingWindow = true; return; }
     if (selectionConfirmed && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
       e.preventDefault(); if (e.shiftKey) redoMark(); else undoMark(); return;
     }
@@ -662,18 +707,13 @@
       shiftDown = true;
     }
     if (activeVirtualRect && (selectionConfirmed || activeVirtualRect.width >= 10)) {
-      const key = e.key.toLowerCase();
       const quick = quickTools.find(item => item.key === key);
       if (quick && selectionConfirmed) {
         e.preventDefault(); chooseTool(quick.tool); return;
       }
       if (key === "p") { e.preventDefault(); void commit(activeVirtualRect, "pin"); }
-      else if (key === "enter" || key === "c") {
-        e.preventDefault();
-        void commit(activeVirtualRect, "copy");
-      } else if (key === "s") {
-        e.preventDefault();
-        void commit(activeVirtualRect, "save");
+      else if (key === "enter" || key === "c" || key === "s") {
+        outputSelection(e, key === "s" ? "save" : "copy");
       } else if (key === "e") {
         e.preventDefault();
         void commit(activeVirtualRect, "editor");
@@ -801,6 +841,7 @@
       listen<{ sessionId: string | null; sourceDisplayIndex: number; marks: QuickMark[]; draft: QuickMark | null; tool: QuickTool | null }>("overlay-quick-marks", ({ payload }) => {
         if (payload.sessionId !== sessionId || payload.sourceDisplayIndex === displayIndex) return;
         marks = payload.marks; draft = payload.draft; tool = payload.tool;
+        if (tool) expanded = true;
       }),
       listen<SelectionSyncPayload>("overlay-selection-sync", ({ payload }) => {
         if (!payload || typeof payload !== "object") return;
@@ -842,7 +883,7 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={onKeyDown} onkeyup={onKeyUp}
+<svelte:window oncopy={(e) => outputSelection(e, "copy")} onkeydowncapture={onKeyDown} onkeyup={onKeyUp}
   onresize={() => { canvasWidth = window.innerWidth; canvasHeight = window.innerHeight; }} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -949,75 +990,60 @@
       style="left:{toolbarPos.x}px;top:{toolbarPos.y}px"
       onpointerdown={(e) => e.stopPropagation()}
     >
-      <button
-        type="button"
-        class="action-btn danger"
-        data-tip={`${t.actions.cancel} (Esc)`}
-        aria-label={`${t.actions.cancel} (Esc)`}
-        disabled={pending}
-        onclick={cancelCapture}
-      >
-        <X size={15} />
-      </button>
-
-      <div class="divider"></div>
-      {#each quickTools as item}
-        <button type="button" class="action-btn" class:chosen={tool === item.tool}
-          title="{toolLabel(item.tool)} ({item.key.toUpperCase()})" aria-label="{toolLabel(item.tool)} ({item.key.toUpperCase()})"
-          onclick={() => chooseTool(item.tool)}>{item.symbol}</button>
-      {/each}
-      <button class="action-btn" title={t.actions.undo} aria-label={t.actions.undo} disabled={!marks.length || !!committed} onclick={undoMark}>↶</button>
-      <button class="action-btn" title={t.actions.redo} aria-label={t.actions.redo} disabled={!redoMarks.length || !!committed} onclick={redoMark}>↷</button>
-      <button class="action-btn" title={labels.pin + " (P)"} aria-label={labels.pin + " (P)"} disabled={pending} onclick={() => commit(activeVirtualRect, "pin")}>⚑</button>
-      <button class="action-btn" title={labels.scroll} aria-label={labels.scroll} disabled={pending || !!marks.length} onclick={() => commit(activeVirtualRect, "scroll")}>↕</button>
-      <button class="action-btn" title={labels.help + " (?)"} aria-label={labels.help + " (?)"} onclick={() => help = !help}>?</button>
-      <div class="divider"></div>
-
-      <button
-        type="button"
-        class="action-btn"
-        data-tip={`${t.actions.extractText} (O)`}
-        aria-label={`${t.actions.extractText} (O)`}
-        disabled={pending}
-        onclick={() => commit(activeVirtualRect, "ocr")}
-      >
-        <ScanText size={15} />
-      </button>
-
-      <button
-        type="button"
-        class="action-btn"
-        data-tip={`${t.actions.saveFile} (S)`}
-        aria-label={`${t.actions.saveFile} (S)`}
-        disabled={pending}
-        onclick={() => commit(activeVirtualRect, "save")}
-      >
-        <Download size={15} />
-      </button>
-
-      <button
-        type="button"
-        class="action-btn"
-        data-tip={t.overlay.openEditor}
-        aria-label={t.overlay.openEditor}
-        disabled={pending}
-        onclick={() => commit(activeVirtualRect, "editor")}
-      >
-        <Edit3 size={15} />
-        <span>{t.actions.edit}</span>
-      </button>
-
-      <button
-        type="button"
-        class="action-btn primary"
-        data-tip={`${t.overlay.copyToClipboard} (Enter / DblClick)`}
-        aria-label={`${t.overlay.copyToClipboard} (Enter / DblClick)`}
-        disabled={pending}
-        onclick={() => commit(activeVirtualRect, "copy")}
-      >
-        <Copy size={15} />
-        <span>{t.actions.copy}</span>
-      </button>
+      {#if expanded}
+        <div class="toolbar-row tools">
+          {#each quickTools as item}
+            {@const tip = toolLabel(item.tool) + " (" + item.key.toUpperCase() + ")"}
+            <button type="button" class="action-btn" class:chosen={tool === item.tool}
+              aria-pressed={tool === item.tool} data-tip={tip} aria-label={tip}
+              disabled={pending || !!committed} onclick={() => chooseTool(item.tool)}>
+              {#if item.tool === "redact"}
+                <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="1.5" y="4" width="13" height="8" rx="1" fill="currentColor" />
+                </svg>
+              {:else}
+                {@const Icon = quickIcons[item.tool]}
+                <Icon size={17} />
+              {/if}
+            </button>
+          {/each}
+          <div class="divider"></div>
+          <button type="button" class="action-btn" data-tip={t.actions.undo + " (" + modKey + "Z)"} aria-label={t.actions.undo}
+            disabled={!marks.length || !!committed} onclick={undoMark}><Undo2 size={17} /></button>
+          <button type="button" class="action-btn" data-tip={t.actions.redo} aria-label={t.actions.redo}
+            disabled={!redoMarks.length || !!committed} onclick={redoMark}><Redo2 size={17} /></button>
+          <div class="divider"></div>
+          <button type="button" class="action-btn" data-tip={labels.help + " (?)"} aria-label={labels.help + " (?)"}
+            aria-expanded={help} onclick={() => help = !help}><CircleHelp size={17} /></button>
+        </div>
+      {/if}
+      <div class="toolbar-row">
+        <button type="button" class="action-btn danger" data-tip={t.actions.cancel + " (Esc)"}
+          aria-label={t.actions.cancel + " (Esc)"} disabled={pending} onclick={cancelCapture}><X size={17} /></button>
+        <div class="divider"></div>
+        <button type="button" class="action-btn" class:chosen={expanded} aria-expanded={expanded}
+          data-tip={expandTip} aria-label={expandTip} disabled={pending || !!committed} onclick={() => setQuickTools(!expanded)}>
+          <PencilRuler size={17} />
+        </button>
+        <button type="button" class="action-btn" data-tip={labels.pin + " (P)"} aria-label={labels.pin + " (P)"}
+          disabled={pending} onclick={() => commit(activeVirtualRect, "pin")}><Pin size={17} /></button>
+        <button type="button" class="action-btn" data-tip={labels.scroll} aria-label={labels.scroll}
+          disabled={pending || !!marks.length} onclick={() => commit(activeVirtualRect, "scroll")}><ArrowDownUp size={17} /></button>
+        <button type="button" class="action-btn" data-tip={t.actions.extractText + " (O)"} aria-label={t.actions.extractText + " (O)"}
+          disabled={pending} onclick={() => commit(activeVirtualRect, "ocr")}><ScanText size={17} /></button>
+        <div class="divider"></div>
+        <button type="button" class="action-btn" data-tip={t.actions.saveFile + " (" + modKey + "S)"} aria-label={t.actions.saveFile + " (S)"}
+          disabled={pending} onclick={() => commit(activeVirtualRect, "save")}><Download size={17} /></button>
+        <button type="button" class="action-btn" data-tip={t.overlay.openEditor + " (E)"} aria-label={t.overlay.openEditor}
+          disabled={pending} onclick={() => commit(activeVirtualRect, "editor")}>
+          <Edit3 size={16} /><span>{t.actions.edit}</span>
+        </button>
+        <button type="button" class="action-btn primary" data-tip={t.overlay.copyToClipboard + " (" + modKey + "C / Enter)"}
+          aria-label={t.overlay.copyToClipboard + " (Enter / DblClick)"} aria-keyshortcuts="Meta+C Control+C Enter C"
+          disabled={pending} onclick={() => commit(activeVirtualRect, "copy")}>
+          <Copy size={16} /><span>{t.actions.copy}</span>
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -1025,8 +1051,10 @@
     <div class="quick-picker"><WindowPicker display={currentDisplay} onclose={() => pickingWindow = false}
       ondone={() => { pickingWindow = false; const old = sessionId; clearOverlayState(); emitOverlayReset(old); }} /></div>
   {:else if imageSrc && isCursorDisplay && !activeVirtualRect}
+    <div class="quick-launch">
     <button class="quick-extra" onclick={() => pickingWindow = true}>{labels.window} (W)</button>
-    <button class="quick-extra help-trigger" onclick={() => help = !help}>?</button>
+    <button class="quick-extra" aria-label={labels.help} onclick={() => help = !help}><CircleHelp size={16} /></button>
+    </div>
   {/if}
   {#if help}
     <div class="quick-help">
@@ -1065,11 +1093,13 @@
 
   .quick-canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:8; }
   .quick-text { position:absolute; z-index:30; color:white; background:#181a24; border:1px solid #6366f1; padding:5px; }
-  .action-btn.chosen { background:#5355ae; }
-  .quick-extra, .quick-help { position:absolute; z-index:30; color:white; background:#181a24; border:1px solid #555; border-radius:8px; padding:8px 12px; }
-  .quick-extra { bottom:24px; left:24px; }
-  .help-trigger { left:155px; }
-  .quick-help { top:20px; right:20px; font:13px sans-serif; cursor:default; }
+
+  .quick-extra, .quick-help { z-index:30; color:white; background:#181a24; border:1px solid #555; border-radius:8px; padding:8px 12px; }
+  .quick-launch { position:absolute; bottom:24px; left:24px; display:flex; gap:6px; z-index:30; }
+  .quick-extra { display:inline-flex; align-items:center; height:34px; }
+  .quick-help button { background:#34384a; color:white; padding:6px 12px; border-radius:6px; }
+  .quick-help p { margin:8px 0; }
+  .quick-help { position:absolute; top:20px; right:20px; font-size:13px; cursor:default; }
   .ready-dim {
     position: absolute;
     inset: 0;
@@ -1198,9 +1228,11 @@
     position: absolute;
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 4px 6px;
-    background: rgba(18, 20, 29, 0.92);
+    flex-direction: column;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    padding: 5px;
+    background: rgba(21, 23, 34, 0.98);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.15);
@@ -1224,11 +1256,25 @@
     to   { opacity: 1; transform: translateY(0)  scale(1);    }
   }
 
+  .toolbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+  }
+  .toolbar-row.tools {
+    padding-bottom: 5px;
+    margin-bottom: 5px;
+    border-bottom: 1px solid var(--border-glass-light);
+  }
+  .toolbar-row > :first-child::after { left: 0; transform: none; }
+  .toolbar-row > :last-child::after { left: auto; right: 0; transform: none; }
   .divider {
     width: 1px;
     height: 16px;
     background: rgba(255, 255, 255, 0.15);
-    margin: 0 8px 0 4px;
+    margin: 0 3px;
   }
 
   .action-btn {
@@ -1236,8 +1282,9 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 10px;
+    height: 30px;
+    min-width: 30px;
+    padding: 0 9px;
     border-radius: 8px;
     background: transparent;
     color: #cbd5e1;
@@ -1247,15 +1294,25 @@
     border: none;
   }
 
-  .action-btn:hover {
+  .action-btn:not(:has(span)) { width: 30px; padding: 0; }
+  .action-btn:disabled { opacity: .38; cursor: default; }
+  .action-btn:focus-visible, .quick-extra:focus-visible { outline: 2px solid var(--control-focus); }
+  .action-btn.chosen { background: #41456f; color: #e0e7ff; }
+  @media (max-width: 450px) {
+    .toolbar-row { gap: 1px; }
+    .action-btn span { display: none; }
+    .action-btn { padding: 0; }
+    .divider { margin: 0 1px; }
+  }
+  .action-btn:enabled:not(.primary, .chosen):hover {
     background: rgba(255, 255, 255, 0.1);
     color: #ffffff;
   }
 
   .action-btn.primary {
-    background: var(--accent-gradient, linear-gradient(135deg, #6366f1 0%, #a855f7 100%));
+    background: var(--control-accent);
     color: #ffffff;
-    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+    box-shadow: inset 0 1px rgba(255,255,255,.14);
   }
 
   .action-btn.primary:hover {

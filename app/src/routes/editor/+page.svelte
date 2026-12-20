@@ -5,7 +5,6 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { get } from "svelte/store";
   import * as api from "$lib/api";
-  import logoMark from "$lib/assets/eisen-mark-reversed.svg";
   import Toast from "$lib/components/Toast.svelte";
   import EyedropperLoupe from "$lib/editor/EyedropperLoupe.svelte";
   import TextMarker from "$lib/editor/TextMarker.svelte";
@@ -124,7 +123,7 @@
   } from "$lib/editor/store";
   import { isWindowsUserAgent } from "$lib/hotkeyOptions";
   import { i18n, initLang } from "$lib/i18n";
-  import { Copy, CopyCheck, Download, ScanText, X, Paintbrush } from "@lucide/svelte";
+  import { ChevronDown, Copy, CopyCheck, Download, Minus, Plus, ScanText, X, Paintbrush } from "@lucide/svelte";
   import EditorToolbar from "./EditorToolbar.svelte";
   import AppearancePanel from "./AppearancePanel.svelte";
   import { appearanceBackground, appearanceLayout, clampZoom, composeAppearance, defaultAppearance, type Appearance } from "$lib/editor/appearance";
@@ -202,6 +201,24 @@
   let manualZoom = $state<number | null>(null);
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let showAppearance = $state(false);
+  let saveOptions = $state(false);
+  let saveTrigger: HTMLButtonElement;
+  let saveChoice = $state<HTMLButtonElement>();
+
+  function dismissSaveOptions(event: Event) {
+    if (saveOptions && !(event.target instanceof globalThis.Element && event.target.closest(".save-options"))) {
+      saveOptions = false;
+    }
+  }
+
+  async function toggleSaveOptions() {
+    saveOptions = !saveOptions;
+    if (saveOptions) {
+      showAppearance = false;
+      await tick();
+      saveChoice?.focus();
+    }
+  }
   const labels = $derived(editorLabels[$lang]);
   let viewportWidth = $state(0);
   let viewportHeight = $state(0);
@@ -247,8 +264,8 @@
   const actualScale = $derived(exportScale / deviceScale);
   const viewScale = $derived(
     manualZoom != null ? actualScale * manualZoom :
-    fitToWindow && layout.width > 0 && layout.height > 0 && viewportWidth > 64 && viewportHeight > 172
-      ? Math.min(actualScale, (viewportWidth - 64) / layout.width, (viewportHeight - 172) / layout.height)
+    fitToWindow && layout.width > 0 && layout.height > 0 && viewportWidth > 64 && viewportHeight > 120
+      ? Math.min(actualScale, (viewportWidth - 64) / layout.width, (viewportHeight - 120) / layout.height)
       : actualScale,
   );
   const zoomPercent = $derived(Math.round(viewScale / actualScale * 100));
@@ -1004,6 +1021,7 @@
 
   async function doAction(kind: "copy" | "save" | "copyAndSave") {
     if (!imageSrc || loadError || replacingSession || isExporting || isExtractingText || reading || isPastingImage) return;
+    saveOptions = false;
     isExporting = true;
     try {
       commitIfEditing();
@@ -1040,15 +1058,27 @@
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    if (reading) return;
-    const target = e.target as HTMLElement | null;
+    if (reading || e.isComposing) return;
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if (saveOptions && e.key === "Escape") {
+      e.preventDefault();
+      saveOptions = false;
+      saveTrigger.focus();
+      return;
+    }
+    if (target === saveTrigger && !actionsBusy && e.key === "ArrowDown") {
+      e.preventDefault();
+      void toggleSaveOptions();
+      return;
+    }
     if (
       target?.closest("[data-editor-header-toolbar]") &&
       (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End")
     ) {
       return;
     }
-    const inField = !!target?.closest("input, select, textarea, [contenteditable=true]");
+    const inField = isEditablePasteTarget(target);
+    if (inField && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c" && !e.shiftKey) return;
     if (inField && target?.closest("[data-appearance-panel]")) {
       if (e.key === "Escape") { e.preventDefault(); showAppearance = false; }
       return;
@@ -1185,140 +1215,75 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} onresize={readDeviceScale} onpaste={onPaste} />
+<svelte:window onpointerdowncapture={dismissSaveOptions} onfocusin={dismissSaveOptions}
+  onblur={() => saveOptions = false} onkeydown={onKeyDown} onkeyup={onKeyUp} onresize={readDeviceScale} onpaste={onPaste} />
 
 <main class="editor-layout">
-  <!-- Glassmorphic Header with Output Actions -->
   <header class="editor-header">
-    <div class="brand">
-      <img src={logoMark} alt="EiSen" class="app-logo" />
-      <span class="title">EiSen {t.editor.title}</span>
-      {#if canvasW > 0}
-        {@const shown = cropDraft ?? viewRect}
-        <span class="dimensions">{Math.round(shown.width)} × {Math.round(shown.height)}</span>
-      {/if}
-    </div>
-
-    <!-- Output Actions (Accessible Toolbar, Wraps Gracefully at 680px) -->
-    <div
-      class="header-actions"
-      role="toolbar"
-      aria-label={ui.toolbar}
-      data-editor-header-toolbar
-      use:headerToolbarNav
-      {...({ focusgroup: "toolbar wrap" } as Record<string, string>)}
-    >
+    <div class="header-actions" role="toolbar" aria-label={ui.toolbar}
+      data-editor-header-toolbar use:headerToolbarNav
+      {...({ focusgroup: "toolbar wrap" } as Record<string, string>)}>
       {#if imageSrc && !loadError}
-        <div class="action-group" role="group" aria-label={ui.viewGroup}>
-          <button
-            type="button"
-            class="tb-btn icon-only"
-            title={labels.zoomOut}
-            aria-label={labels.zoomOut}
-            onclick={() => zoomBy(1 / 1.2)}
-          >−</button>
-          <button
-            type="button"
-            class="tb-btn text-btn zoom-btn"
-            title={fitToWindow ? t.editor.actualSize : t.editor.fitToWindow}
-            aria-label={`${zoomPercent}% — ${fitToWindow ? t.editor.actualSize : t.editor.fitToWindow}`}
-            onclick={toggleFit}
-          >{zoomPercent}%</button>
-          <button
-            type="button"
-            class="tb-btn icon-only"
-            title={labels.zoomIn}
-            aria-label={labels.zoomIn}
-            onclick={() => zoomBy(1.2)}
-          >+</button>
-          <button
-            type="button"
-            class="tb-btn accent icon-only"
-            title={labels.appearance}
-            aria-label={labels.appearance}
-            aria-expanded={showAppearance}
-            aria-pressed={showAppearance}
-            onclick={() => { showAppearance = !showAppearance; }}
-          >
-            <Paintbrush size={15} aria-hidden="true" />
-          </button>
+        {@const fitLabel = fitToWindow ? t.editor.actualSize : t.editor.fitToWindow}
+        <div class="action-group zoom-controls" role="group" aria-label={ui.viewGroup}>
+          <button type="button" class="tb-btn" data-tip={labels.zoomOut} data-tip-pos="below"
+            aria-label={labels.zoomOut} onclick={() => zoomBy(1 / 1.2)}><Minus size={16} /></button>
+          <button type="button" class="tb-btn zoom-btn" data-tip={fitLabel} data-tip-pos="below"
+            aria-label={zoomPercent + "% — " + fitLabel} onclick={toggleFit}>{zoomPercent}%</button>
+          <button type="button" class="tb-btn" data-tip={labels.zoomIn} data-tip-pos="below"
+            aria-label={labels.zoomIn} onclick={() => zoomBy(1.2)}><Plus size={16} /></button>
         </div>
-        <span class="v-divider" role="separator" aria-orientation="vertical"></span>
+        {#if canvasW > 0}
+          {@const shown = cropDraft ?? viewRect}
+          <span class="dimensions">{Math.round(shown.width)} × {Math.round(shown.height)}</span>
+        {/if}
       {/if}
-
-      <div class="action-group" role="group" aria-label={ui.ocrGroup}>
-        <button
-          type="button"
-          class="tb-btn accent icon-only {isExtractingText ? 'loading' : ''}"
-          title={`${t.actions.extractText} (OCR)`}
-          aria-label={t.actions.extractText}
-          aria-disabled={actionsBusy ? "true" : undefined}
-          onclick={copyExtractedText}
-        >
-          <ScanText size={15} aria-hidden="true" />
+      <div class="spacer"></div>
+      {#if imageSrc && !loadError}
+        <button type="button" class="tb-btn appearance-btn" data-tip={labels.appearance} data-tip-pos="below"
+          aria-label={labels.appearance} aria-expanded={showAppearance} aria-pressed={showAppearance}
+          onclick={() => showAppearance = !showAppearance}>
+          <Paintbrush size={16} /><span>{labels.appearance}</span>
         </button>
-
-        <button
-          type="button"
-          class="tb-btn text-btn"
-          title={ui.ocrPlusTitle}
-          aria-label={`OCR+ — ${ui.ocrPlusTitle}`}
-          aria-haspopup="dialog"
-          aria-expanded={reading}
-          aria-disabled={actionsBusy ? "true" : undefined}
-          onclick={openReadPanel}
-        >OCR+</button>
+      {/if}
+      <div class="action-group ocr-group" role="group" aria-label={ui.ocrGroup}>
+        <button type="button" class="tb-btn" data-tip={t.actions.extractText} data-tip-pos="below"
+          aria-label={t.actions.extractText} aria-disabled={actionsBusy ? "true" : undefined}
+          onclick={copyExtractedText}><ScanText size={17} /></button>
+        <button type="button" class="tb-btn" data-tip={ui.ocrPlusTitle} data-tip-pos="below"
+          aria-label={"OCR+ — " + ui.ocrPlusTitle} aria-haspopup="dialog" aria-expanded={reading}
+          aria-disabled={actionsBusy ? "true" : undefined} onclick={openReadPanel}>OCR+</button>
       </div>
-
-      <span class="v-divider" role="separator" aria-orientation="vertical"></span>
-
-      <div class="action-group" role="group" aria-label={ui.outputGroup}>
-        <button
-          type="button"
-          class="tb-btn accent icon-only"
-          title={`${t.actions.copy} (${modKey}+C)`}
-          aria-label={t.actions.copy}
-          aria-disabled={actionsBusy ? "true" : undefined}
-          onclick={() => doAction("copy")}
-        >
-          <Copy size={15} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          class="tb-btn accent icon-only"
-          title={t.actions.copyAndSave}
-          aria-label={t.actions.copyAndSave}
-          aria-disabled={actionsBusy ? "true" : undefined}
-          onclick={() => doAction("copyAndSave")}
-        >
-          <CopyCheck size={15} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          class="tb-btn primary"
-          title={`${t.actions.saveFile} (${modKey}+S)`}
-          aria-label={t.actions.saveFile}
-          aria-disabled={actionsBusy ? "true" : undefined}
-          onclick={() => doAction("save")}
-        >
-          <Download size={15} aria-hidden="true" />
-          <span>{t.actions.save}</span>
+      <div class="action-group output-group" role="group" aria-label={ui.outputGroup}>
+        <div class="save-options">
+          <button type="button" class="tb-btn save-btn" data-tip={t.actions.saveFile + " (" + modKey + "+S)"} data-tip-pos="below"
+            aria-label={t.actions.saveFile} aria-disabled={actionsBusy ? "true" : undefined}
+            onclick={() => doAction("save")}>
+            <Download size={16} /><span>{t.actions.save}</span>
+          </button>
+          <button type="button" class="tb-btn save-trigger" bind:this={saveTrigger}
+            aria-label={ui.outputGroup} aria-expanded={saveOptions} aria-disabled={actionsBusy ? "true" : undefined}
+            title={t.actions.copyAndSave} onclick={() => !actionsBusy && toggleSaveOptions()}>
+            <ChevronDown size={14} />
+          </button>
+          {#if saveOptions}
+            <div class="save-dropdown">
+              <button type="button" class="tb-btn" bind:this={saveChoice}
+                aria-label={t.actions.copyAndSave} aria-disabled={actionsBusy ? "true" : undefined}
+                onclick={() => doAction("copyAndSave")}>
+                <CopyCheck size={16} />{t.actions.copyAndSave}
+                <kbd>{modKey === "Cmd" ? "⇧⌘C" : "Ctrl+Shift+C"}</kbd>
+              </button>
+            </div>
+          {/if}
+        </div>
+        <button type="button" class="tb-btn primary" data-tip={t.actions.copy + " (" + modKey + "+C)"} data-tip-pos="below"
+          aria-label={t.actions.copy} aria-disabled={actionsBusy ? "true" : undefined} onclick={() => doAction("copy")}>
+          <Copy size={16} /><span>{t.actions.copy}</span>
         </button>
       </div>
-
-      <span class="v-divider" role="separator" aria-orientation="vertical"></span>
-
-      <button
-        type="button"
-        class="icon-btn close-btn"
-        title={`${t.actions.close} (Esc)`}
-        aria-label={t.actions.close}
-        onclick={closeEditor}
-      >
-        <X size={16} aria-hidden="true" />
-      </button>
+      <button type="button" class="tb-btn close-btn" title={t.actions.close + " (Esc)"}
+        aria-label={t.actions.close} onclick={closeEditor}><X size={17} /></button>
     </div>
   </header>
 
@@ -1789,108 +1754,66 @@
   }
 
   .editor-header {
-    min-height: 44px;
-    height: auto;
+    padding: 8px 12px;
+    background: #171923;
+    border-bottom: 1px solid var(--border-glass-light);
+    z-index: 45;
+    flex-shrink: 0;
+  }
+
+  .header-actions, .action-group, .save-options {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 14px;
-    background: rgba(18, 20, 29, 0.85);
-    backdrop-filter: blur(14px);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    z-index: 20;
-    flex-shrink: 0;
+    gap: 6px;
   }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    flex-shrink: 0;
-  }
-
-  .app-logo {
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
-    object-fit: contain;
-    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
-    flex-shrink: 0;
-  }
-
-  .title {
-    font-size: 13px;
-    font-weight: 600;
-    color: #f8fafc;
-    white-space: nowrap;
-  }
-
+  .header-actions { flex-wrap: wrap; }
+  .spacer { flex: 1; }
   .dimensions {
-    font-family: var(--font-mono, monospace);
-    font-size: 11px;
-    color: #94a3b8;
-    background: rgba(255, 255, 255, 0.06);
-    padding: 2px 6px;
-    border-radius: 4px;
+    margin-left: 6px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: #b5bece;
     white-space: nowrap;
   }
-
-  .header-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 4px;
-    min-width: 0;
+  .zoom-controls, .save-options {
+    gap: 0;
+    border-radius: 8px;
+    background: #242733;
+    box-shadow: inset 0 0 0 1px #3c404e;
   }
-
-  .action-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
+  .zoom-controls .zoom-btn { width: 48px; font-variant-numeric: tabular-nums; }
+  .zoom-controls :first-child::after { left: 0; transform: none; }
+  .header-actions .appearance-btn { padding: 0 8px; }
+  .appearance-btn[aria-pressed="true"] { background: #41456f; color: #f1f5ff; }
+  .ocr-group { gap: 1px; }
+  .output-group { margin-left: 4px; padding-left: 10px; border-left: 1px solid var(--border-glass-light); }
+  .save-options { position: relative; }
+  .header-actions .save-btn { padding: 0 10px; border-radius: 8px 0 0 8px; }
+  .header-actions .save-trigger {
+    min-width: 25px;
+    padding: 0;
+    border-radius: 0 8px 8px 0;
+    border-left: 1px solid #404452;
   }
-
-  .editor-header button:focus-visible {
-    outline: 2px solid #818cf8;
-    outline-offset: 2px;
+  .save-dropdown {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    border-radius: 10px;
+    border: 1px solid #424655;
+    padding: 5px;
+    background: #20232f;
+    box-shadow: 0 8px 24px #0006;
   }
-
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-inline-size: 28px;
-    min-block-size: 28px;
-    border-radius: 6px;
-    background: transparent;
-    color: #94a3b8;
-    flex-shrink: 0;
+  .save-dropdown kbd { margin-left: 12px; font: inherit; color: #bbc4d6; }
+  .header-actions .close-btn { color: #b9c2d3; }
+  .header-actions .close-btn:hover { background: #622b35; color: #fff; }
+  @media (max-width: 850px) {
+    .appearance-btn span { display: none; }
+    .header-actions .appearance-btn { padding: 0; }
   }
-
-  @media (max-width: 810px) {
-    .editor-header {
-      padding: 6px 10px;
-      gap: 6px;
-    }
-    .editor-header .dimensions,
-    .editor-header .title {
-      display: none;
-    }
-    .editor-header .header-actions,
-    .editor-header .action-group {
-      gap: 3px;
-    }
-    .editor-header .tb-btn.primary {
-      padding: 0 9px;
-    }
-  }
-
-  .icon-btn:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #ffffff;
+  @media (max-width: 740px) {
+    .dimensions { display: none; }
   }
 
   .canvas-viewport {
@@ -1899,13 +1822,13 @@
     flex-direction: column;
     align-items: center;
     overflow: auto;
-    padding: 32px 32px 140px 32px;
-    background: radial-gradient(circle at center, rgba(21, 23, 34, 0.55) 0%, rgba(11, 12, 16, 0.28) 100%);
+    padding: 32px 32px 88px;
+    background: #10121a;
   }
 
   .appearance-frame {
     position: relative;
-    margin: 0 auto;
+    margin: auto;
     flex-shrink: 0;
     touch-action: none;
   }
@@ -2049,83 +1972,34 @@
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
   }
 
-  /* Header-only button styles. The floating toolbar's full style set lives
-   * in EditorToolbar.svelte; these copies stay scoped for the header row
-   * (shared .tb-btn look, no global leakage). */
-  .v-divider {
-    width: 0;
-    height: 16px;
-    border-inline-start: 1px solid rgba(255, 255, 255, 0.16);
-    margin: 0 2px;
-    flex-shrink: 0;
-  }
-
   .tb-btn {
-    min-inline-size: 28px;
-    min-block-size: 28px;
-    padding: 0 6px;
+    min-width: 32px;
+    height: 32px;
+    padding: 0 7px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 6px;
+    gap: 6px;
+    border-radius: 7px;
     background: transparent;
-    color: #cbd5e1;
+    color: #e2e8f0;
     font-size: 12px;
     font-weight: 600;
     flex-shrink: 0;
     white-space: nowrap;
+    transition: background .12s, color .12s;
   }
-
-  .tb-btn.icon-only {
-    padding: 0 4px;
-  }
-
-  .tb-btn.text-btn {
-    min-inline-size: 40px;
-    padding: 0 7px;
-  }
-
-  .tb-btn.zoom-btn {
-    font-variant-numeric: tabular-nums;
-  }
-
-  .tb-btn[aria-disabled="true"] {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .tb-btn:hover {
-    background: rgba(255, 255, 255, 0.12);
-    color: #ffffff;
-  }
-
-  .tb-btn.accent {
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-  }
-  .tb-btn.accent:hover {
-    background: rgba(255, 255, 255, 0.15);
-  }
-
+  .tb-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+  .tb-btn:focus-visible { outline: 2px solid var(--control-focus); outline-offset: 1px; }
+  .tb-btn:hover { background: #383c4c; color: white; }
   .tb-btn.primary {
-    padding: 0 12px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    background: var(--accent-gradient, linear-gradient(135deg, #6366f1, #a855f7));
-    color: #ffffff;
-    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+    padding: 0 13px;
+    background: var(--control-accent);
+    color: white;
+    box-shadow: inset 0 1px rgba(255, 255, 255, .14);
   }
-
-  .tb-btn.primary:hover {
-    filter: brightness(1.1);
-  }
-
+  .tb-btn.primary:hover { background: #645ef0; }
   @media (pointer: coarse) {
-    .editor-header .tb-btn,
-    .editor-header .icon-btn {
-      min-inline-size: 40px;
-      min-block-size: 40px;
-    }
+    .header-actions .tb-btn { min-width: 40px; height: 40px; }
   }
 </style>

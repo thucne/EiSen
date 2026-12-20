@@ -73,7 +73,7 @@ export function computeToolbarPosition(
 
   // Preferred: right-aligned with selection, clamped within viewport bounds
   const preferredX = rect.left + rect.width - tw + gap;
-  const clampedX = Math.min(vw - tw, Math.max(gap, preferredX));
+  const clampedX = Math.max(gap, Math.min(vw - tw, preferredX));
 
   // 1. Try below selection
   const belowY = rect.top + rect.height + gap;
@@ -92,7 +92,7 @@ export function computeToolbarPosition(
   const insideY = Math.min(rect.top + rect.height - toolbarHeight - gap, vh - toolbarHeight - gap);
 
   return {
-    x: Math.max(rect.left + gap, insideX),
+    x: Math.max(gap, Math.min(vw - tw, Math.max(rect.left + gap, insideX))),
     y: Math.max(rect.top + gap, insideY),
     inside: true,
   };

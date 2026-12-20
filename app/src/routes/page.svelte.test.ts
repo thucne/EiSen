@@ -24,6 +24,18 @@ import { en } from "$lib/i18n/en";
 import type { LibraryItem, LibrarySnapshot } from "$lib/library/api";
 import { libraryLabels } from "$lib/library/labels";
 
+class TestObserver {
+  static pending: Array<() => void> = [];
+  constructor(private notify: IntersectionObserverCallback) {}
+  observe(element: Element) {
+    TestObserver.pending.push(() => this.notify(
+      [{ isIntersecting: true, target: element } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    ));
+  }
+  disconnect() {}
+}
+
 const labels = libraryLabels.en;
 const CFG = { lang: "En", save_dir: "/tmp", launch_at_login: false, hotkey: "DoubleOption" };
 
@@ -83,6 +95,43 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("capture library", () => {
+  it("retains unsaved settings across panel switches and saves only on submit", async () => {
+    render(HubPage);
+    const settings = await screen.findByRole("button", { name: labels.librarySettings });
+    await fireEvent.click(settings);
+    await fireEvent.click(screen.getByRole("switch", { name: labels.ocrEnabled }));
+    await fireEvent.input(screen.getByLabelText(labels.excludedApps), { target: { value: " com.example.app " } });
+    await fireEvent.click(screen.getByRole("button", { name: labels.shortcuts }));
+    expect(settings).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(h.invoke).not.toHaveBeenCalledWith("cmd_library_update_settings", expect.anything());
+    await fireEvent.click(settings);
+    expect(screen.getByRole("switch", { name: labels.ocrEnabled })).toBeChecked();
+    await fireEvent.click(screen.getByRole("button", { name: labels.saveSettings }));
+    await waitFor(() => expect(settings).toHaveAttribute("aria-expanded", "false"));
+    expect(h.invoke).toHaveBeenCalledWith("cmd_library_update_settings", {
+      settings: { ...snapshot([]).settings, ocrEnabled: true, excludedApps: ["com.example.app"] },
+    });
+    expect(settings).toHaveFocus();
+  });
+
+  it("keeps active filters visible when collapsed and clears them independently of pins", async () => {
+    render(HubPage);
+    await screen.findByText(en.settings.emptyHistory);
+    const filters = screen.getByRole("button", { name: labels.filters });
+    const pin = screen.getByRole("button", { name: labels.pinned });
+    await fireEvent.click(pin);
+    await fireEvent.click(filters);
+    await fireEvent.input(screen.getByLabelText(labels.from), { target: { value: "2026-12-01" } });
+    await fireEvent.click(filters);
+    expect(filters).toHaveTextContent(labels.filters + " (1)");
+    expect(screen.getByLabelText(labels.from)).not.toBeVisible();
+    await fireEvent.click(filters);
+    await fireEvent.click(screen.getByRole("button", { name: labels.clearFilters }));
+    expect(screen.getByLabelText(labels.from)).toHaveValue("");
+    expect(pin).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("gets the initial snapshot after subscribing and renders cache thumbnails", async () => {
     mockHub((command) => {
       if (command === "cmd_library_list") {
@@ -102,15 +151,9 @@ describe("capture library", () => {
   });
 
   it("starts thumbnail work only after visibility and caps simultaneous requests", async () => {
-    const show: Array<() => void> = [];
-    class Observer {
-      constructor(private notify: IntersectionObserverCallback) {}
-      observe(element: Element) {
-        show.push(() => this.notify([{ isIntersecting: true, target: element } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
-      }
-      disconnect() {}
-    }
-    vi.stubGlobal("IntersectionObserver", Observer);
+    TestObserver.pending = [];
+    const show = TestObserver.pending;
+    vi.stubGlobal("IntersectionObserver", TestObserver);
     const complete: Array<(file: string) => void> = [];
     mockHub((command) => {
       if (command === "cmd_library_list") return snapshot(["a.png", "b.png", "c.png", "d.png"].map(item));
@@ -246,6 +289,33 @@ describe("capture library", () => {
     await fireEvent.input(input, { target: { value: "new query" } });
     await fireEvent.keyDown(input, { key: "Enter" });
     expect(h.invoke).not.toHaveBeenCalledWith("cmd_copy_path", expect.anything());
+  });
+
+  it("supports timer arrow navigation, Escape and clicking outside without starting capture", async () => {
+    render(HubPage);
+    const button = screen.getByRole("button", { name: labels.captureTimer });
+    await fireEvent.keyDown(button, { key: "ArrowDown" });
+    await tick();
+    expect(document.activeElement?.textContent?.trim()).toBe(labels.seconds.replace("{n}", "3"));
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    await tick();
+    expect(document.activeElement?.textContent?.trim()).toBe(labels.seconds.replace("{n}", "10"));
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(button);
+    await fireEvent.click(button);
+    await fireEvent.pointerDown(document.body);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(h.invoke.mock.calls.some(([cmd]) => cmd === "cmd_capture_after")).toBe(false);
+  });
+
+  it("closes the timer with Escape even when the WebView kept focus on the page", async () => {
+    render(HubPage);
+    const timer = screen.getByRole("button", { name: labels.captureTimer });
+    await fireEvent.click(timer);
+    await fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(timer.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(timer);
   });
 
   it("dispatches the chosen delay from the capture timer", async () => {

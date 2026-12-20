@@ -163,8 +163,7 @@ describe("overlay IPC contract", () => {
     );
     expect(labels).toEqual([
       `${en.actions.cancel} (Esc)`,
-      "Arrow (A)", "Rectangle (R)", "Redact (K)", "Text (T)", "Highlight (H)",
-      en.actions.undo, en.actions.redo, "Pin to screen (P)", "Scrolling capture", "Help (?)",
+      en.actions.expandToolbar, "Pin to screen (P)", "Scrolling capture",
       `${en.actions.extractText} (O)`,
       `${en.actions.saveFile} (S)`,
       en.overlay.openEditor,
@@ -172,6 +171,72 @@ describe("overlay IPC contract", () => {
     ]);
     const copy = toolbarBtn(`${en.overlay.copyToClipboard} (Enter / DblClick)`);
     expect(copy.classList.contains("primary")).toBe(true);
+  });
+
+  it.each([
+    { key: "c", metaKey: true },
+    { key: "c", ctrlKey: true },
+    { key: "c" },
+  ])("copies exactly the selected region once with %o", async (shortcut) => {
+    h.invoke.mockImplementation(async (cmd) => cmd === "cmd_commit_region" ? fullscreenSession() : undefined);
+    render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("region-ready")).toBe(true));
+    const rect = { left: 30, top: 40, width: 120, height: 90 };
+    emit("capture-ready", { path: "/tmp/full.png", scale: 1 });
+    emit("region-ready", rect);
+    await tick();
+    const event = new KeyboardEvent("keydown", { ...shortcut, bubbles: true, cancelable: true });
+    toolbarBtn(en.overlay.openEditor).dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    window.dispatchEvent(new Event("copy", { cancelable: true }));
+    await waitFor(() => expect(h.hide).toHaveBeenCalledTimes(1));
+    expect(h.invoke).toHaveBeenCalledWith("cmd_commit_region", expect.objectContaining({ rect, openEditor: false }));
+    expect(h.invoke.mock.calls.filter(([cmd]) => cmd === "cmd_copy")).toEqual([
+      ["cmd_copy", { capturePath: fullscreenSession().path }],
+    ]);
+    expect(h.invoke.mock.calls.some(([cmd]) => ["cmd_save", "cmd_open_in_editor"].includes(cmd))).toBe(false);
+  });
+
+  it("accepts a native copy event without keydown only when a selection exists", async () => {
+    h.invoke.mockResolvedValue(fullscreenSession());
+    render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("fullscreen-ready")).toBe(true));
+    expect(window.dispatchEvent(new Event("copy", { cancelable: true }))).toBe(true);
+    emit("fullscreen-ready");
+    await tick();
+    expect(window.dispatchEvent(new Event("copy", { cancelable: true }))).toBe(false);
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_copy", { capturePath: fullscreenSession().path }));
+  });
+
+  it("preserves native copy in quick text and leaves unrelated shortcuts alone", async () => {
+    h.invoke.mockResolvedValue(fullscreenSession());
+    const { container } = render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("fullscreen-ready")).toBe(true));
+    emit("fullscreen-ready");
+    await tick();
+    await fireEvent.keyDown(window, { key: "c", altKey: true, ctrlKey: true });
+    await fireEvent.keyDown(window, { key: "t" });
+    await fireEvent.pointerDown(container.querySelector(".crop-frame")!, { button: 0, clientX: 70, clientY: 50 });
+    const input = screen.getByRole("textbox");
+    expect(await fireEvent.keyDown(input, { key: "c", metaKey: true })).toBe(true);
+    expect(input.dispatchEvent(new Event("copy", { bubbles: true, cancelable: true }))).toBe(true);
+    expect(h.invoke.mock.calls.some(([cmd]) => cmd === "cmd_commit_region")).toBe(false);
+  });
+
+  it("keeps the annotation row optional and Cmd+S available after closing it", async () => {
+    h.invoke.mockResolvedValue(fullscreenSession());
+    render(OverlayPage);
+    await waitFor(() => expect(h.listeners.has("fullscreen-ready")).toBe(true));
+    emit("fullscreen-ready");
+    await tick();
+    await fireEvent.click(toolbarBtn(en.actions.expandToolbar));
+    expect(toolbarBtn("Rectangle (R)").querySelector("svg")).toBeTruthy();
+    await fireEvent.click(toolbarBtn("Rectangle (R)"));
+    expect(toolbarBtn("Rectangle (R)").getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Rectangle (R)" })).toBeNull();
+    await fireEvent.keyDown(window, { key: "s", metaKey: true });
+    await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("cmd_save", { capturePath: fullscreenSession().path }));
   });
 
   it("copies on Enter even when another toolbar button is focused", async () => {

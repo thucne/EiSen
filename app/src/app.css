@@ -32,6 +32,15 @@
   --border-glass-light: rgba(255, 255, 255, 0.15);
   --border-focus: rgba(99, 102, 241, 0.6);
 
+  --control-accent: #5751d9;
+  --control-focus: #a5b4fc;
+  --control-border: #363947;
+  --control-bg: #1d1f29;
+  --control-hover: #2b2e3c;
+  --control-selected: #303059;
+  --control-height: 34px;
+  --control-radius: 8px;
+
   --accent-primary: #6366f1;
   --accent-primary-hover: #4f46e5;
   --accent-gradient: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);

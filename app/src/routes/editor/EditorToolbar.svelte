@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    ArrowUpRight,
     ChevronDown,
     ChevronUp,
     Circle,
@@ -202,42 +203,39 @@
 
     <!-- Annotation Tools -->
     <div class="tool-group">
-      <button class="tb-btn {tool === 'select' ? 'active' : ''}" {...tip(`${t.tools.select} (V)`)} onclick={() => onselect("select")}><MousePointer2 size={15} /></button>
-      <button class="tb-btn {tool === 'crop' ? 'active' : ''}" {...tip(`${t.tools.crop} (G)`)} onclick={() => onselect("crop")}><Crop size={15} /></button>
-      <button class="tb-btn {tool === 'step' ? 'active' : ''}" {...tip(`${t.tools.step} (S)`)} onclick={() => onselect("step")}><Hash size={15} /></button>
-      <button class="tb-btn {tool === 'rectangle' ? 'active' : ''}" {...tip(`${t.tools.rectangle} (R)`)} onclick={() => onselect("rectangle")}><Square size={15} /></button>
-      <button class="tb-btn {tool === 'ellipse' ? 'active' : ''}" {...tip(`${t.tools.ellipse} (E)`)} onclick={() => onselect("ellipse")}><Circle size={15} /></button>
-      <button class="tb-btn {tool === 'highlight' ? 'active' : ''}" {...tip(`${t.tools.highlight} (H)`)} onclick={() => onselect("highlight")}><Highlighter size={15} /></button>
-      <button class="tb-btn {tool === 'blur' ? 'active' : ''}" {...tip(`${t.tools.blur} (B)`)} onclick={() => onselect("blur")}><EyeOff size={15} /></button>
-      <button class="tb-btn {tool === 'redact' ? 'active' : ''}" {...tip(`${t.tools.redact} (K)`)} onclick={() => onselect("redact")}>
-        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-          <rect x="1.5" y="4" width="13" height="8" fill="currentColor" />
+      <button aria-pressed={tool === 'select'} class="tb-btn {tool === 'select' ? 'active' : ''}" {...tip(`${t.tools.select} (V)`)} onclick={() => onselect("select")}><MousePointer2 size={16} /></button>
+      <button aria-pressed={tool === 'crop'} class="tb-btn {tool === 'crop' ? 'active' : ''}" {...tip(`${t.tools.crop} (G)`)} onclick={() => onselect("crop")}><Crop size={16} /></button>
+      <button aria-pressed={tool === 'step'} class="tb-btn {tool === 'step' ? 'active' : ''}" {...tip(`${t.tools.step} (S)`)} onclick={() => onselect("step")}><Hash size={16} /></button>
+      <button aria-pressed={tool === 'rectangle'} class="tb-btn {tool === 'rectangle' ? 'active' : ''}" {...tip(`${t.tools.rectangle} (R)`)} onclick={() => onselect("rectangle")}><Square size={16} /></button>
+      <button aria-pressed={tool === 'ellipse'} class="tb-btn {tool === 'ellipse' ? 'active' : ''}" {...tip(`${t.tools.ellipse} (E)`)} onclick={() => onselect("ellipse")}><Circle size={16} /></button>
+      <button aria-pressed={tool === 'highlight'} class="tb-btn {tool === 'highlight' ? 'active' : ''}" {...tip(`${t.tools.highlight} (H)`)} onclick={() => onselect("highlight")}><Highlighter size={16} /></button>
+      <button aria-pressed={tool === 'blur'} class="tb-btn {tool === 'blur' ? 'active' : ''}" {...tip(`${t.tools.blur} (B)`)} onclick={() => onselect("blur")}><EyeOff size={16} /></button>
+      <button aria-pressed={tool === 'redact'} class="tb-btn {tool === 'redact' ? 'active' : ''}" {...tip(`${t.tools.redact} (K)`)} onclick={() => onselect("redact")}>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <rect x="1.5" y="4" width="13" height="8" rx="1" fill="currentColor" />
         </svg>
       </button>
-      <button class="tb-btn {tool === 'arrow' ? 'active' : ''}" {...tip(`${t.tools.arrow} (A)`)} onclick={() => onselect("arrow")}>
-        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
-          <path d="M3 13 L11.2 4.6" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
-          <path d="M5.8 3.6 L13.2 2.6 L12.2 10 Z" fill="currentColor" stroke="currentColor" stroke-width="0.5" stroke-linejoin="round" />
-        </svg>
+      <button aria-pressed={tool === 'arrow'} class="tb-btn {tool === 'arrow' ? 'active' : ''}" {...tip(`${t.tools.arrow} (A)`)} onclick={() => onselect("arrow")}>
+        <ArrowUpRight size={16} />
       </button>
-      <button class="tb-btn {tool === 'text' ? 'active' : ''}" {...tip(`${t.tools.text} (T)`)} onclick={() => onselect("text")}><Type size={15} /></button>
-      <button class="tb-btn {tool === 'pen' ? 'active' : ''}" {...tip(`${t.tools.pen} (P)`)} onclick={() => onselect("pen")}>
-        <svg viewBox="0 0 16 16" width="15" height="15" overflow="visible" aria-hidden="true">
+      <button aria-pressed={tool === 'text'} class="tb-btn {tool === 'text' ? 'active' : ''}" {...tip(`${t.tools.text} (T)`)} onclick={() => onselect("text")}><Type size={16} /></button>
+      <button aria-pressed={tool === 'pen'} class="tb-btn {tool === 'pen' ? 'active' : ''}" {...tip(`${t.tools.pen} (P)`)} onclick={() => onselect("pen")}>
+        <svg viewBox="0 0 16 16" width="16" height="16" overflow="visible" aria-hidden="true">
           <path d={PEN_STROKE} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
-      <button class="tb-btn {tool === 'penArrow' ? 'active' : ''}" {...tip(`${t.tools.penArrow} (F)`)} onclick={() => onselect("penArrow")}>
-        <svg viewBox="0 0 16 16" width="15" height="15" overflow="visible" aria-hidden="true">
+      <button aria-pressed={tool === 'penArrow'} class="tb-btn {tool === 'penArrow' ? 'active' : ''}" {...tip(`${t.tools.penArrow} (F)`)} onclick={() => onselect("penArrow")}>
+        <svg viewBox="0 0 16 16" width="16" height="16" overflow="visible" aria-hidden="true">
           <path d={PEN_STROKE} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
           <path d={PEN_ARROW_HEAD} fill="currentColor" stroke="currentColor" stroke-width="0.4" stroke-linejoin="round" />
         </svg>
       </button>
-      <button class="tb-btn {tool === 'eraser' ? 'active' : ''}" {...tip(`${t.tools.eraser} (X)`)} onclick={() => onselect("eraser")}><Eraser size={15} /></button>
+      <button aria-pressed={tool === 'eraser'} class="tb-btn {tool === 'eraser' ? 'active' : ''}" {...tip(`${t.tools.eraser} (X)`)} onclick={() => onselect("eraser")}><Eraser size={16} /></button>
     </div>
 
     <div class="v-divider"></div>
 
-    <button class="tb-btn {tool === 'eyedropper' ? 'active' : ''}" {...tip(`${t.tools.eyedropper} (I)`)} onclick={() => onselect("eyedropper")}><Pipette size={15} /></button>
+    <button aria-pressed={tool === 'eyedropper'} class="tb-btn {tool === 'eyedropper' ? 'active' : ''}" {...tip(`${t.tools.eyedropper} (I)`)} onclick={() => onselect("eyedropper")}><Pipette size={16} /></button>
 
     <!-- Active Color Popover Trigger -->
     <button
@@ -292,8 +290,8 @@
 
     <!-- Undo / Redo -->
     <div class="tool-group">
-      <button class="tb-btn" {...tip(`${t.actions.undo} (${modKey}+Z)`)} disabled={!canUndo} onclick={onundo}><Undo2 size={15} /></button>
-      <button class="tb-btn" {...tip(`${t.actions.redo} (${modKey}+Shift+Z)`)} disabled={!canRedo} onclick={onredo}><Redo2 size={15} /></button>
+      <button class="tb-btn" {...tip(`${t.actions.undo} (${modKey}+Z)`)} disabled={!canUndo} onclick={onundo}><Undo2 size={16} /></button>
+      <button class="tb-btn" {...tip(`${t.actions.redo} (${modKey}+Shift+Z)`)} disabled={!canRedo} onclick={onredo}><Redo2 size={16} /></button>
     </div>
 
     <div class="v-divider"></div>
@@ -327,12 +325,12 @@
     justify-content: center;
     gap: 4px;
     padding: 6px 12px;
-    background: rgba(22, 24, 34, 0.94);
+    background: #1d202c;
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 16px;
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.7);
+    box-shadow: 0 8px 24px #0005;
     z-index: 100;
     overflow: visible;
     width: fit-content;
@@ -346,7 +344,7 @@
   }
 
   .primary-trigger {
-    background: var(--accent-gradient, linear-gradient(135deg, #6366f1, #a855f7)) !important;
+    background: var(--control-accent) !important;
     color: #ffffff !important;
   }
 
@@ -416,15 +414,20 @@
     flex-shrink: 0;
   }
 
-  .tb-btn:hover {
+  .tb-btn:disabled { opacity: .38; cursor: default; }
+  .tb-btn:focus-visible, .trigger-btn:focus-visible { outline: 2px solid var(--control-focus); }
+  .tool-group:first-of-type > :first-child::after { left: 0; transform: none; }
+  .collapse-btn::after { right: 0; left: auto; transform: none; }
+
+  .tb-btn:enabled:hover {
     background: rgba(255, 255, 255, 0.12);
     color: #ffffff;
   }
 
   .tb-btn.active {
-    background: var(--accent-primary, #6366f1);
+    background: var(--control-accent);
     color: #ffffff;
-    box-shadow: 0 2px 8px rgba(99, 102, 241, 0.4);
+    box-shadow: inset 0 1px rgba(255,255,255,.14);
   }
 
   .collapse-btn {
@@ -439,7 +442,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 26px;
+    height: 28px;
     padding: 0 6px;
     border-radius: 6px;
     background: rgba(255, 255, 255, 0.06);
@@ -511,5 +514,18 @@
   .size-pill .dot {
     border-radius: 50%;
     background: currentColor;
+  }
+  .tool-group .tb-btn:nth-child(3),
+  .tool-group .tb-btn:nth-child(6),
+  .tool-group .tb-btn:nth-child(9) { margin-left: clamp(5px, 1vw, 10px); }
+  @media (min-width: 820px) {
+    .tb-btn { width: 32px; height: 32px; }
+    .trigger-btn { height: 32px; }
+  }
+  @media (max-width: 730px) {
+    .floating-toolbar { gap: 3px; padding: 5px 7px; }
+    .tool-group { gap: 1px; }
+    .trigger-btn { gap: 2px; padding: 0 4px; }
+    .v-divider { margin: 0 1px; }
   }
 </style>

@@ -106,6 +106,14 @@ describe("Responsive Toolbar Positioning (computeToolbarPosition)", () => {
     expect(pos.x).toBeLessThanOrEqual(viewport.width - (toolbarWidth + gap));
   });
 
+  it("keeps the expanded toolbar on screen for a narrow tall selection at the right edge", () => {
+    const rect = { left: viewport.width - 25, top: 0, width: 25, height: viewport.height };
+    const pos = computeToolbarPosition(rect, viewport, 390, 85, gap);
+    expect(pos.inside).toBe(true);
+    expect(pos.x + 390).toBeLessThanOrEqual(viewport.width - gap);
+    expect(pos.y + 85).toBeLessThanOrEqual(viewport.height - gap);
+  });
+
   it("clamps toolbar X coordinate within horizontal viewport boundaries", () => {
     const rect: Rect = { left: 1800, top: 200, width: 200, height: 200 };
     const pos = computeToolbarPosition(rect, viewport, toolbarWidth, toolbarHeight, gap);

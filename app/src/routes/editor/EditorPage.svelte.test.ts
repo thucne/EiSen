@@ -137,6 +137,32 @@ describe("EditorPage header & image paste", () => {
     expect(document.activeElement).toBe(buttons[buttons.length - 1]);
   });
 
+  it("keeps plain Copy visible and exposes Copy & Save through the save arrow", async () => {
+    const api = await import("$lib/api");
+    render(EditorPage);
+    await screen.findByRole("button", { name: "Zoom in" });
+    const copy = screen.getByRole("button", { name: en.actions.copy });
+    expect(copy.textContent).toContain(en.actions.copy);
+    expect(screen.queryByRole("button", { name: en.actions.copyAndSave })).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Export" });
+    await fireEvent.click(toggle);
+    const choice = screen.getByRole("button", { name: en.actions.copyAndSave });
+    await fireEvent.keyDown(choice, { key: "Escape" });
+    expect(document.activeElement).toBe(toggle);
+    expect(closeWindowMock).not.toHaveBeenCalled();
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    try {
+      expect(await fireEvent.keyDown(field, { key: "c", metaKey: true })).toBe(true);
+      expect(api.copyEditor).not.toHaveBeenCalled();
+    } finally {
+      field.remove();
+    }
+    await fireEvent.keyDown(window, { key: "c", metaKey: true });
+    await waitFor(() => expect(api.copyEditor).toHaveBeenCalledTimes(1));
+    expect(api.copyAndSaveEditor).not.toHaveBeenCalled();
+  });
+
   it("pastes PNG/JPEG from ClipboardEvent.items only and rejects files-only or non-image items", async () => {
     render(EditorPage);
     await waitFor(() => expect(screen.getByRole("button", { name: "Zoom in" })).toBeTruthy());

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { goto } from "$app/navigation";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
@@ -23,6 +23,30 @@
   let cfg = $state<api.AppConfig | null>(null);
   const l = $derived(libraryLabels[$lang]);
   let timerOpen = $state(false);
+  let timerControl: HTMLDivElement;
+  let timerButton: HTMLButtonElement;
+
+  function dismissOutsideTimer(event: Event) {
+    if (timerOpen && event.target instanceof Node && !timerControl.contains(event.target)) timerOpen = false;
+  }
+
+  async function timerKeys(event: KeyboardEvent) {
+    // A pointer click in WebKit does not necessarily focus the timer button.
+    if (!timerOpen && event.target !== timerButton) return;
+    if (event.key === "Escape" && timerOpen) {
+      event.preventDefault();
+      timerOpen = false;
+      timerButton.focus();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      timerOpen = true;
+      await tick();
+      const choices = Array.from(timerControl.querySelectorAll<HTMLButtonElement>(".timer-options button"));
+      const index = choices.findIndex((item) => item === document.activeElement);
+      const next = event.key === "ArrowDown" ? index + 1 : (index <= 0 ? choices.length - 1 : index - 1);
+      if (choices.length) choices[next % choices.length].focus();
+    }
+  }
   let toast = $state<{
     message: string;
     kind: "ok" | "err";
@@ -139,7 +163,8 @@
   }
 </script>
 
-<svelte:window onfocus={probePermission} />
+<svelte:window onfocus={probePermission} onblur={() => timerOpen = false}
+  onpointerdowncapture={dismissOutsideTimer} onfocusin={dismissOutsideTimer} onkeydown={timerKeys} />
 
 <main class="hub-container animate-fade">
   {#if !permissionOk}
@@ -215,12 +240,14 @@
         <Camera size={16} />
         <span>{t.settings.captureNow}</span>
       </button>
-      <div class="timer-control">
-        <button class="btn-secondary timer-button" type="button" aria-label={l.captureTimer} aria-expanded={timerOpen} onclick={() => { timerOpen = !timerOpen; }}>
+      <div class="timer-control" bind:this={timerControl}>
+        <button class="btn-secondary timer-button" bind:this={timerButton} type="button"
+          title={l.captureTimer} aria-label={l.captureTimer} aria-expanded={timerOpen}
+          aria-controls={timerOpen ? "timer-options" : undefined} onclick={() => { timerOpen = !timerOpen; timerButton.focus(); }}>
           <Timer size={16} />
         </button>
         {#if timerOpen}
-          <div class="timer-options">
+          <div class="timer-options" id="timer-options" role="group" aria-label={l.captureTimer}>
             {#each [3, 5, 10] as seconds (seconds)}
               <button type="button" onclick={() => void captureAfter(seconds)}>
                 {l.seconds.replace("{n}", String(seconds))}
@@ -239,10 +266,9 @@
   <!-- Quick Shortcut Banner -->
   <section class="shortcut-banner animate-slide">
     <div class="banner-content">
-      <Keyboard size={24} class="banner-icon" />
+      <Keyboard size={17} />
       <div>
-        <h3>{t.hub.instantTitle}</h3>
-        <p>{t.hub.instantBody}</p>
+        <h3>{t.settings.hotkey}</h3>
       </div>
     </div>
     <div class="shortcut-badge">
@@ -281,6 +307,7 @@
   }
 
   :global(body):has(.hub-container) {
+    scrollbar-gutter: stable;
     min-height: 100vh;
     background: rgba(15, 16, 21, 0.93);
   }
@@ -355,11 +382,12 @@
   }
 
   .hub-header {
+    position: relative;
+    z-index: 5;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-bottom: 24px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    gap: 12px;
   }
 
   .brand {
@@ -420,12 +448,12 @@
     gap: 8px;
     height: 38px;
     padding: 0 16px;
-    border-radius: 10px;
-    background: var(--accent-gradient, linear-gradient(135deg, #6366f1, #a855f7));
+    border-radius: var(--control-radius);
+    background: var(--control-accent);
     color: #ffffff;
     font-size: 13px;
     font-weight: 600;
-    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+    box-shadow: inset 0 1px rgba(255,255,255,.14);
   }
 
   .btn-primary:hover {
@@ -438,84 +466,77 @@
     gap: 8px;
     height: 38px;
     padding: 0 16px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: var(--control-radius);
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
     color: #f8fafc;
     font-size: 13px;
     font-weight: 600;
   }
 
   .btn-secondary:hover {
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--control-hover);
   }
 
+  .shortcut-banner, .banner-content {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .shortcut-banner {
-    margin-top: 16px;
-    display: flex;
-    align-items: center;
+    margin-top: 14px;
     justify-content: space-between;
-    padding: 12px 18px;
-    border-radius: 16px;
-    background: rgba(22, 24, 34, 0.75);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
-  }
-
-  .banner-content {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-  }
-
-  :global(.banner-icon) {
-    color: var(--accent-primary, #6366f1);
-  }
-
-  .shortcut-banner h3 {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 600;
-  }
-
-  .shortcut-banner p {
-    margin: 4px 0 0;
+    padding: 10px 14px;
+    border-radius: var(--control-radius);
+    background: #1a1d29;
+    border: 1px solid #303444;
     font-size: 13px;
-    color: #94a3b8;
   }
-
+  .banner-content { flex-shrink: 0; color: #cbd5e1; }
+  .shortcut-banner h3 { margin: 0; font: inherit; }
   .shortcut-badge {
-    padding: 8px 16px;
-    border-radius: 10px;
-    background: rgba(99, 102, 241, 0.12);
-    border: 1px solid rgba(99, 102, 241, 0.3);
-    color: #818cf8;
-    font-family: var(--font-mono, monospace);
-    font-size: 13px;
+    text-align: right;
+    color: #c5c7ff;
     font-weight: 600;
   }
 
-  .timer-control { position: relative; }
-  .timer-button { padding: 0 10px; }
+  .timer-control { position: relative; display: flex; }
+  .timer-button { padding: 0; width: 38px; justify-content: center; }
+  .timer-button[aria-expanded="true"] { background: var(--control-selected); border-color: #8886f6; }
   .timer-options {
     display: grid;
-    min-width: max-content;
+    gap: 2px;
+    min-width: 132px;
+    width: max-content;
     position: absolute;
-    top: calc(100% + 4px);
+    top: calc(100% + 7px);
     right: 0;
-    z-index: 2;
-    background: var(--bg-card, #1a1c28);
-    border: 1px solid var(--border, #394052);
-    border-radius: 8px;
-    padding: 4px;
+    z-index: 20;
+    background: #20232f;
+    border: 1px solid #424655;
+    box-shadow: 0 8px 24px #0006;
+    border-radius: 11px;
+    padding: 5px;
   }
   .timer-options button {
-    color: inherit;
+    appearance: none;
+    background: transparent;
+    color: #f1f5f9;
+    font-size: 13px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
     text-align: left;
-    padding: 6px 8px;
-    border-radius: 5px;
+    padding: 0 11px;
+    height: 34px;
+    border-radius: 6px;
+    transition: background .1s;
   }
-  .timer-options button:hover { background: rgba(255, 255, 255, 0.12); }
+  .timer-options button:hover, .timer-options button:focus-visible { background: #404469; color: white; }
+  .header-actions button:focus-visible { outline: 2px solid var(--control-focus); outline-offset: 1px; }
+  @media (max-width: 760px) {
+    .brand-sub { display: none; }
+    .header-actions { gap: 6px; }
+  }
 
   .status-alert {
     margin-top: 16px;
