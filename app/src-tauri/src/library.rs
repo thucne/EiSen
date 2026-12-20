@@ -47,13 +47,14 @@ fn clipboard_data_root(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn ensure_markable_dir(dir: &Path, create: bool) -> Result<(), String> {
     if create {
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let created = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        if let Err(error) = builder.create(dir) {
+            std::fs::DirBuilder::new().mode(0o700).create(dir)
+        };
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(dir);
+        if let Err(error) = created {
             if error.kind() != std::io::ErrorKind::AlreadyExists {
                 return Err(error.to_string());
             }
