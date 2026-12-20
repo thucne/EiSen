@@ -7,13 +7,13 @@ compatibility artifact, verifies checksums, and publishes them through one
 final job. The local macOS script remains available for a Mac-only build or
 for validating a notarized bundle before publishing.
 
-[EiSen v2.0.0](https://github.com/thucne/EiSen/releases/tag/v2.0.0) was released on 2026-12-20 from `f59de6e`.
-The [Release workflow](https://github.com/thucne/EiSen/actions/runs/50588247723)
-published the notarized Apple Silicon DMG (7,933,838 bytes), the approved
-unsigned x64 NSIS installer (5,250,380 bytes) and signed updater artifacts.
+[EiSen v2.0.1](https://github.com/thucne/EiSen/releases/tag/v2.0.1) was released on 2026-12-20 from `b59c1a9`.
+The [Release workflow](https://github.com/thucne/EiSen/actions/runs/50609351268)
+published the notarized Apple Silicon DMG (7,936,878 bytes), the approved
+unsigned x64 NSIS installer (5,258,790 bytes) and signed updater artifacts.
 Keep the SmartScreen warning and SHA-256 sidecars for direct Windows downloads.
-The [Store MSIX workflow](https://github.com/thucne/EiSen/actions/runs/50588245629)
-built `2.0.0.0` from the same tag. Microsoft certified and published Submission 14.
+The [Store MSIX workflow](https://github.com/thucne/EiSen/actions/runs/50608716908)
+built `2.0.1.0` from the same tag (awaiting Microsoft Partner Center sign-in/submission; Store remains on `2.0.0`).
 Record installer sizes and published versions in `landing/src/data/release-metadata.json`
 and verify `landing/public/_redirects` against the downloaded files.
 The Windows GUI verification matrix remains a separate evidence gate.

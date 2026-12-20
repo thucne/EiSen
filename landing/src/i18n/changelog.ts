@@ -17,6 +17,23 @@ export const changelog: ChangelogEntry[] = [
       ? `macOS, Windows (Microsoft Store v${releaseMetadata.windowsStore.version} & direct .exe)`
       : `macOS, Windows (direct .exe v${releaseMetadata.windowsDirect.version}; Microsoft Store v${releaseMetadata.windowsStore.version})`,
     en: [
+      'Restored Cmd/Ctrl+C quick copy (and native WKWebView copy events plus Cmd/Ctrl+S) directly on active capture selections while preserving normal copy inside quick-text inputs.',
+      'Simplified the default capture overlay toolbar from 16 to 8 controls; quick annotation tools expand on demand or automatically when pressing A, R, K, T, or H.',
+      'Refined the Editor header and toolbar: grouped tools with uniform icons, centered the canvas viewport, highlighted Copy, moved Copy & Save (Cmd/Ctrl+Shift+C) into the Save dropdown, and raised header stacking order so the dropdown stays above canvas controls.',
+      'Polished the Capture Library and Hub: collapsed advanced filters with an active-filter count badge, replaced settings checkboxes with switches, preserved unsaved drafts across panel switches, fixed timer menu Escape and arrow navigation, displayed full filenames on cards, and unified control styling.',
+    ],
+    vi: [
+      'Khôi phục Cmd/Ctrl+C để sao chép nhanh (cùng sự kiện copy gốc trên WKWebView và Cmd/Ctrl+S) ngay khi đang chọn vùng chụp, đồng thời giữ nguyên sao chép chữ bình thường trong ô nhập văn bản.',
+      'Rút gọn thanh công cụ overlay mặc định từ 16 xuống 8 nút; các công cụ chú thích nhanh mở ra khi cần hoặc tự mở khi nhấn A, R, K, T, H.',
+      'Tinh chỉnh Editor: phân nhóm công cụ với icon đồng bộ, căn giữa khung ảnh, làm nổi bật nút Sao chép, đưa Sao chép & Lưu (Cmd/Ctrl+Shift+C) vào menu cạnh nút Lưu và nâng z-index thanh tiêu đề để menu luôn hiển thị trên các nút của canvas.',
+      'Hoàn thiện Thư viện ảnh chụp và Hub: thu gọn bộ lọc nâng cao kèm số điều kiện đang áp dụng, thay ô chọn bằng công tắc, giữ bản nháp cài đặt khi chuyển tab, sửa Esc và phím mũi tên cho menu hẹn giờ, hiển thị đầy đủ tên tệp trên thẻ ảnh và đồng bộ kiểu nút.',
+    ],
+  },
+  {
+    version: '2.0.0',
+    date: '2026-12-20',
+    platform: 'macOS, Windows (Microsoft Store v2.0.0 & direct .exe)',
+    en: [
       'Upgraded History into a local Capture Library (default 500 items, configurable up to 5,000; pinned items exempt from retention) with Cmd/Ctrl+K quick search, Collections, Favorites, date and source-app filters, image import (button, paste, drag-and-drop), Pause history, Excluded apps, Remove from Library vs. Move to Trash, and optional managed clipboard copies (off by default, never OCR-indexed).',
       'Added optional on-device background OCR indexing (off by default; accent-insensitive local SQLite FTS5 index deleted when turned off) and interactive OCR+ with clickable text and local QR code bounding boxes, Text/Code/TSV Table formatting, and regex-assisted sensitive-line pre-selection for one-click Redact.',
       'Added quick overlay annotations (A Arrow, R Rectangle, K Redact, T Text, H Highlight) with Undo/Redo, Window Picker (W) with Transparency/Trim title bar (plus Shadow on macOS), and a 3/5/10-second capture timer plus customizable {date}/{time} filename templates.',
